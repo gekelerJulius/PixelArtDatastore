@@ -52,6 +52,11 @@
   - A post-process matched every named statistic, and SigLIP stayed put.
   [24](../palette-index/coarse-to-fine/8-any-vs-raster/24-detail-and-belief.md),
   [where-we-stand](../where-we-stand.md)
+- **96. Re-run the oracle ladder when the condition or its ruler changes.** On one3_pyr13's vector caption (reals
+  .438) the real plan and palette bought no caption following, which put the gap in the pixel stage. The words
+  model, read on its sentence (reals .859), put 86% of the follow gap in the drawn palette: L4 .129, L5 .438, L0
+  .078. Its held palette CE gains 0.05 nats from the sentence, against 1.3 at the first plan level.
+  [todo 222](../../../todo/222-every-word-into-the-model.md)
 - **52. Read the deploy chain, not only the stage.** A gained 1.3 DINO on real plans and palettes over three days.
   The chain on the scene prior's plans and palettes read the same before and after (6.99 / 7.04, then
   6.97 / 6.98). Again 2026-12-10 (chain4): the bench went 5.83 to 3.72 in two weeks and the chain on the prior's

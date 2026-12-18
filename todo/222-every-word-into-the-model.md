@@ -100,6 +100,34 @@ caption (77%). It is on HF as `pad-data` `v3/caps.npz`, with each job's raw json
 650,000 to 803,433. It caps itself at 7 h. Kaggle refused it at 20:26: the weekly 30 GPU-hours were used up. A loop
 retries the push every 20 minutes until the quota resets.
 
+**Where run2 loses the caption (2026-12-18, 21:11 to 22:34, the last 1.8 CU).** Two reads of run2's best.pt, 3960
+train-min. The first is `probes/palette/words_cond.py` on the CPU: 64 bench rows, raw weights, paired against the
+first leg's end at 211916. Sentence alone against none: front1 −1.18 [−1.45, −0.92] (was −0.90), plan1 −1.32
+(−0.83). Sentence against tags: front1 +0.17 [−0.10, +0.42] (+0.52), level with the tags; plan1 still +0.66.
+The sentence's gap to the tags closed two thirds in ~2,000 steps at half the draw captioned. The palette barely
+reads any text: pal −0.05 under the sentence, −0.07 under tags. The second is `one3_ladder.py`, which now reads a
+words recipe, on a T4 (`colab/run_ladder_words.sh`, then the L4 swap). The 256-row bench at the eval's sampler,
+follow on the sentence, paired by row:
+
+| rung | top5 | MRR | DINO FD32 | against L0 |
+|---|---|---|---|---|
+| L0, the free draw | .078 | .065 | 29.3 | |
+| L4, the real plan | .129 | .100 | 20.8 | +.051 [+.004, +.098], not material |
+| L5, the real plan and palette | .438 | .323 | 19.3 | +.359 [+.293, +.426], material |
+| reals | .859 | .737 | | |
+
+- **The drawn palette is where the caption is lost.** The real plan buys most of the realism (DINO 29.3 to 20.8)
+  and little follow. The real palette on top of it buys follow (.129 to .438) and little DINO. On the sheet
+  (`pad-runs` `words/run2/ladder/s32/sheet.png`; columns real, L0, L5, L4), L4 has the real layout in the wrong
+  colours, often magenta or purple. The sentences name colours, so the ruler weighs colour heavily, but the
+  colours a caption names are part of following it.
+- **This overturns 221's branch 1 for the words model.** On one3_pyr13's vector ruler (reals .438) L5 bought
+  nothing. The sentence ruler (reals .859) resolves the palette's share. On one3_pyr13, rm2 at L5 read .091 at 252
+  rows (CPU, `scratchpad/sched/b252`), so the remasking sampler was dropped from this run for the L4 rung.
+- **Next:** before run3 trains on, the palette has to read the caption. A CPU probe reads the palette CE per slot
+  with and without the sentence. The dominant colour, which a "peach background" names, should drop the most. If it
+  barely moves, the palette's path to the word tokens is the fix (rule 7), not more steps.
+
 Planned with the owner on 2026-12-16, after the weakness review. The owner prefers the correct, principled fix over
 a cheap one that turns into patchwork. Start once one3_pyr13's decay tail has ended, and fork from its last
 checkpoint.

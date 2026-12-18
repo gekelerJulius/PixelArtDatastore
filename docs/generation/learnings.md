@@ -48,6 +48,8 @@ spots) → 47.
 - **39.** Read the oracle gap, and ladder against an oracle stage, before choosing a fix.
 - **51.** Matching a statistic is not matching the image: run an input as an oracle first, and a tie ends it.
 - **52.** Read the deploy chain, not only the stage.
+- **96.** Re-run the oracle ladder when the condition or its ruler changes: the words model loses its caption in the
+  palette.
 - **25.** Held-out CE does not show a free-running draw's errors.
 - **60.** A's remaining error is invisible to every one-step test, and shows only across the draw.
 - **68.** Redraw real holes of growing size: the smallest one the judge catches is the scale of the error.

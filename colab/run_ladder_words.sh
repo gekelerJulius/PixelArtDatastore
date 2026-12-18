@@ -3,8 +3,9 @@
 # lose its caption? run2's best.pt (3960 train-min) drew follow top5 .070 against the reals' .859 on the sentence.
 # For one3_pyr13 the real plan and palette (L5) bought no follow (todo 221: .087 against L0's .079, reals .438), and
 # remasking (rm2) none on top at 252 rows (.091). The words model reads a sentence instead of a vector, so its first
-# two rungs at the eval's sampler, paired by row: L0 (the free draw, ~12 min on a T4) and L5. Then rm2's L0 (~4x
-# the passes), if the compute units last. No training; the runtime stops at END.
+# rungs at the eval's sampler, paired by row: L0 (the free draw, ~14 min on a T4), L5 and L4 (real plan, drawn
+# palette); L2 and L3 follow only if L4 is material. rm2's L0 ran second at first and was swapped for L4 once L5
+# read material (2026-12-18, todo 222). No training; the runtime stops at END.
 set -uo pipefail
 B=${B:-/content}
 D=${D:-$B/drive/MyDrive/PixelArtDatastore}
@@ -24,12 +25,8 @@ mkdir -p $OUT/logs
 (while sleep 300; do cp $B/*.log $B/gpu.csv $OUT/logs/ 2>/dev/null; done) &  # a reclaimed VM keeps its logs
 nvidia-smi --query-gpu=timestamp,utilization.gpu,power.draw,memory.used,clocks.sm --format=csv,noheader -l 15 \
     > $B/gpu.csv 2>/dev/null &
-for arm in "s32:L0,L5:$DRAW" "rm2:L0:$DRAW,steps=128,remask=2"; do
-    IFS=: read -r name rungs spec <<< "$arm"
-    $PY probes/palette/one3_ladder.py $CK --out $OUT/$name --recipe $R ${X[*]} --spec "$spec" --rungs $rungs \
-        >> $B/main.log 2>&1
-    ph "ladder $name rc=$?"
-done
-$PY probes/palette/one3_ladder.py --pair $OUT/s32 $OUT/rm2 >> $B/main.log 2>&1
+$PY probes/palette/one3_ladder.py $CK --out $OUT/s32 --recipe $R ${X[*]} --spec "$DRAW" --rungs L0,L5,L4 --search 0 \
+    >> $B/main.log 2>&1
+ph "ladder s32 rc=$?"
 cp $B/*.log $B/gpu.csv $OUT/logs/ 2>/dev/null
 ph END
