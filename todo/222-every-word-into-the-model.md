@@ -23,7 +23,7 @@
 machine (todo 219), and data v3 on HF holds only the segments' SigLIP2 vectors, so no whole image can keep its
 description as text. `v3_captions.py rows` orders 2.7M rows: one3.bench's 256 held rows first, then the 753,451
 encoded training windows and the 1,946,008 whole training images interleaved at the pool's window share (0.801),
-which `Data.draw` keeps when only captioned rows train. Any prefix of the order is a sample the run can draw.
+which `Data.draw` keeps. Any prefix of the order is a sample the run can draw.
 
 **The captioner: Qwen3-VL-4B with no tags in the prompt (q4), on vLLM.** It is level with the tag-primed q4n on
 retrieval (-0.017 [-0.053, +0.019] R@1 within kind), 27% faster, and needs nothing but the pixels. vLLM refuses its
@@ -37,6 +37,14 @@ cost ~150 CU, so the free T4s do it.
 captions, paired by row): the fork's held CE minus the parent's on no caption, pix +0.00000 [-0.0000001,
 +0.0000001], pal -0.00004 [-0.0001, -0.000003], plan -0.00005 [-0.0002, +0.00004]. The parent's own caption vector
 reads pal -0.031 [-0.065, -0.003] and plan -0.174 [-0.416, -0.018] against no caption: what the words must win back.
+
+**The run starts before the captioner ends** (owner, 2026-12-18: the noun lists are a fair caption, and a start on
+them compares the architectures alone). Every whole image and encoded window trains (`Data.words_pool`). A row the
+captioner has not reached yet trains on its tags alone. Each merge of new captions is swapped into the VM
+(`hf_ctl.py`'s `PAD_KEEP`), and the trainer reads it again within two minutes. Evals report `cap_have`, the bench's
+share with a caption: an eval before the bench's captions land reads tags only, so it is not comparable to one after.
+The first cache is the bake-off's 700 q4 captions, 23 of them bench rows. The run went up on a Colab T4 at 06:48
+UTC: FH 6, an eval every 120 train-min, about 10 CU.
 
 Planned with the owner on 2026-12-16, after the weakness review. The owner prefers the correct, principled fix over
 a cheap one that turns into patchwork. Start once one3_pyr13's decay tail has ended, and fork from its last
