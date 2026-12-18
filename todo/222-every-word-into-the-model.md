@@ -64,7 +64,13 @@ of the training rows captioned and all of the bench. Two things followed:
   - the sentence alone against tags: front1 +1.62 [+1.20, +2.02], plan1 +2.77 [+1.59, +3.53]. That is worse than no
     words at all (plan +0.23 [+0.11, +0.37]).
 
-  The path works, and a sentence it has not trained on misleads the plan. So run2 forks run's last.pt (step 211916,
+  At step 211916 (the first leg's end, about 650 steps at 9% sentences) the same probe reads:
+  - the sentence alone against tags: front1 +0.52 [+0.29, +0.76], plan1 +0.65 [+0.17, +1.29];
+  - against no words it now helps: front1 −0.90 [−1.15, −0.64], plan1 −0.83 [−1.71, −0.19];
+  - sentence and tags against tags: front1 +0.07 [−0.07, +0.21], level within about a sixth of the tags' own gain.
+
+  The path works, and a sentence it has not trained on misleads the plan, less with each step of exposure. So run2 forks
+  run's last.pt (step 211916,
   10:31) with `train.cap_share` 0.5: half of each draw, and of the taste tilt's, from the captioned rows. Its first
   eval is at 3840.
 
