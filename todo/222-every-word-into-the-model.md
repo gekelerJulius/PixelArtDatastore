@@ -28,7 +28,8 @@ which `Data.draw` keeps. Any prefix of the order is a sample the run can draw.
 **The captioner: Qwen3-VL-4B with no tags in the prompt (q4), on vLLM.** It is level with the tag-primed q4n on
 retrieval (-0.017 [-0.053, +0.019] R@1 within kind), 27% faster, and needs nothing but the pixels. The judge
 (Qwen3-VL-8B) then read q4 inventing 0.359 nouns a caption against q4n's 0.820, so the tags buy fiction, not
-accuracy ([captioners § 14kq](../docs/measured/captioners/14kq-qwen3-vl-4b-untagged-writes-the-v3-captions.md)). vLLM refuses its
+accuracy ([captioners § 14kq](../docs/measured/captioners/14kq-qwen3-vl-4b-untagged-writes-the-v3-captions.md)). vLLM
+refuses its
 vision path on a T4 only for flash attention: with the encoder on torch SDPA (`mm_encoder_attn_backend`) one Kaggle
 T4 wrote the 700 bake-off rows at 304 img/min, against 168 on transformers, and 91% of its captions were the
 transformers engine's word for word (fp16 rounding moves the rest). An L4 on vLLM read 739-893 img/min (q4n at 64 and
