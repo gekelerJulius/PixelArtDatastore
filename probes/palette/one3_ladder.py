@@ -11,6 +11,9 @@ L0, L1, L4 and L5 always run. L2, L3 and P run only if L4 beats L0 materially (o
 real plan no better than none, the levels between cannot place the loss, and no plan pick can buy what the real
 plan does not.
 
+A words recipe (train.words) draws from the composed sentence's token states and reads follow against that
+sentence's SigLIP2 text vector, as one3.read() does; L1 has no path there and is skipped.
+
 Per rung: does each draw answer its own caption (one3.follow: SigLIP2 cos, own caption's rank among the bench's
 captions -> top1 / top5, and the mean reciprocal rank), the judges' FDs against the reals, the store's taste head.
 At the end each rung against L0, paired by row: the top-5 and MRR differences with bootstrap 95% CIs, and whether the
@@ -123,7 +126,8 @@ def main():
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     if dev == "cuda":  # on the CPU "high" took SigLIP's pass from 2.7 to 10 GB and ran the box out (2026-12-17)
         torch.set_float32_matmul_precision("high")
-    D = O.Data(r.data, dev, r.rej, plan=True, pyr=r.arch.pyr, pk=r.arch.pk, text=r.text, pw=tuple(r.pw))
+    D = O.Data(r.data, dev, r.rej, plan=True, pyr=r.arch.pyr, pk=r.arch.pk, text=r.text, pw=tuple(r.pw),
+               words=r.words)
     if r.crop_text:
         D.crops()
     ema = torch.optim.swa_utils.AveragedModel(O.Net(r.arch).to(dev))
@@ -136,8 +140,14 @@ def main():
     rows = O.bench(D, a.rows)[:a.first or None]
     m, pal, sig, taste, geo, plan = D.batch(rows, np.random.default_rng(0), flip=False)
     size = torch.from_numpy(D.ix[rows][:, 2:4]).to(m.device)
-    cv = D.caption(rows, np.random.default_rng(0)).to(m.device)  # read()'s composed caption, the same draw
-    T = cv.float().cpu().numpy()
+    words = D.caps is not None  # a words net reads the composed sentence's token states, as read() draws it
+    if words:
+        from pad.gen.words import siglip_text
+        cv = D.caption_words(rows, np.random.default_rng(0))
+        T = siglip_text(D.caption_text(rows, np.random.default_rng(0)))
+    else:
+        cv = D.caption(rows, np.random.default_rng(0)).to(m.device)  # read()'s composed caption, the same draw
+        T = cv.float().cpu().numpy()
     rr = [O.render(m[j].cpu().numpy(), pal[j].cpu().numpy(), *(int(v) for v in size[j])) for j in range(len(rows))]
     J, TJ = Judges([x for x, _ in rr], dev, pixel=False), Heads(dev)
     rv = ranks(TJ([y for _, y in rr])["vec"], T)
@@ -191,6 +201,9 @@ def main():
         done.append(name)
         if name in res:
             print(f"{name}: already in {path}", flush=True)
+            continue
+        if name == "L1" and words:
+            print("L1 skipped: a words net has no image-vector path", flush=True)
             continue
         t0 = time.time()
         ims, ims4, ps_ = rung(name)
