@@ -5,7 +5,8 @@ train on Colab).
 
   rows   (CPU)  -> ORDER.npy: one3.bench's 256 held rows first (the eval reads them from the first run), then the
                 encoded training windows and the whole training images interleaved at the pool's share of windows
-                (one3.Data.draw keeps it), each kind in a seeded shuffle: any prefix is a sample the run can draw
+                (one3.Data.draw keeps it), each kind in a seeded shuffle: any prefix is a sample the run can draw.
+                --windows-first puts every window before any whole image; --kept keeps an earlier order's head
   pack   (CPU)  ORDER[a:b] -> DIR/shard_NNN.npz (rows, kind, h, w, off + zlib blob of each map, palettes), the
                 bytes a Kaggle dataset carries
   run    (card) caption the shards' rows on one card (CUDA_VISIBLE_DEVICES), every STRIDE-th from START, until a
@@ -35,8 +36,11 @@ SHARD = 25000
 K, CLEAR_SHARE, MIN_PX = 64, 0.3, 384  # one3.K; pad.caption.CLEAR and MIN_PX, copied: the card side imports no pad
 
 
-def order(data):
-    """-> the rows to caption, in the order to caption them (rows above)"""
+def order(data, windows_first=False, kept=None):
+    """-> the rows to caption, in the order to caption them (rows above). WINDOWS_FIRST: every window before any whole
+    image, for when the whole images' captions come from elsewhere (owner 2026-12-18: the home store's, once that
+    machine is up). KEPT: an earlier order's rows already handed to a captioner, which keep their places at the head,
+    so the shards packed from them stay what they were"""
     sys.path[:0] = ["."]
     from pad.gen import one3 as O
     z = np.load(f"{data}/side.npz")
@@ -53,10 +57,13 @@ def order(data):
     win, whole = rng.permutation(win), rng.permutation(whole)
     # a window at time i / share, a whole image at j / (1 - share): merged by time, each kind at its draw rate
     t = np.concatenate([np.arange(len(win)) / share, np.arange(len(whole)) / (1 - share)])
-    rest = np.concatenate([win, whole])[np.argsort(t, kind="stable")]
+    rest = np.concatenate([win, whole])
+    rest = rest if windows_first else rest[np.argsort(t, kind="stable")]
     print(f"bench {len(bench)}, windows {len(win)} (encoded, of {(pool & kind).sum()}), whole {len(whole)}; "
           f"window share {share:.3f}", flush=True)
-    return np.concatenate([bench, rest[~np.isin(rest, bench)]])
+    head = bench if kept is None else kept
+    assert np.isin(bench, head).all(), "the kept rows must hold the bench"
+    return np.concatenate([head, rest[~np.isin(rest, head)]])
 
 
 class Parts:
@@ -175,6 +182,8 @@ def main():
     p = sub.add_parser("rows")
     p.add_argument("--data", required=True)
     p.add_argument("--out", required=True)
+    p.add_argument("--windows-first", action="store_true")
+    p.add_argument("--kept", help="OLD.npy:N, an earlier order's first N rows, already handed out")
     p = sub.add_parser("pack")
     p.add_argument("--data", required=True)
     p.add_argument("--maps", help="where maps.bin and pals.npy (or their parts) are; default DATA")
@@ -199,7 +208,11 @@ def main():
     p.add_argument("--out", required=True)
     a = ap.parse_args()
     if a.cmd == "rows":
-        np.save(a.out, order(a.data))
+        kept = None
+        if a.kept:
+            f, n = a.kept.rsplit(":", 1)
+            kept = np.load(f)[:int(n)]
+        np.save(a.out, order(a.data, a.windows_first, kept))
     elif a.cmd == "pack":
         a.maps = a.maps or a.data
         pack(a)
