@@ -90,6 +90,9 @@ Oversampling the captioned rows undid the first leg's loss within 120 train-min,
 parent's. The draws do not follow their captions any better: follow top5 stays at the parent's level, far from the
 reals'. Most training rows still carry only tags, so the full test of the path waits for the remaining captions.
 
+**Next (owner, 2026-12-18).** Colab stays off until captioning jobs 2 and 3 are merged. Then the next run forks
+run2's best.pt on the merged captions, with follow top5 as its yardstick.
+
 Planned with the owner on 2026-12-16, after the weakness review. The owner prefers the correct, principled fix over
 a cheap one that turns into patchwork. Start once one3_pyr13's decay tail has ended, and fork from its last
 checkpoint.
