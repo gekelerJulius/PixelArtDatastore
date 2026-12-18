@@ -1,6 +1,7 @@
 """The words path (todo 222 B): pad.gen.words' strip, composer and caption cache; one3.Net with arch.words reads as
 its parent's no-caption path at the fork and trains its new tensors; Data draws only captioned rows, at the pool's
-share of windows; the real encoder gives zero rows for padding and for no text."""
+share of windows; the real encoder gives zero rows for padding and for no text, its length padded to a bucket the net reads
+the same."""
 import dataclasses as dc
 import importlib.util
 import os
@@ -101,6 +102,22 @@ def test_word_mask_aligns_and_closes_padding():
     assert (mask[:, 1, :, 0, 1094:] == -1e4).all() and (mod == 0).all()  # padding closed; adaLN starts at zero
 
 
+def test_padding_a_batchs_words_to_its_bucket_changes_nothing():
+    """the encoder pads a batch's word length up to a multiple of words.BUCKET (static shapes for torch.compile):
+    the extra zero rows are closed keys and out of the words' mean, so the net reads the same"""
+    _, child = _pair()
+    with torch.no_grad():
+        child.wbias.fill_(0.0)  # the words open, so a leak through the padding would show
+        child.ada.weight.normal_(0, 0.1)
+    m, pal, _, taste, geo = _batch()
+    x, px, _, _ = O.hide(m, pal, np.random.default_rng(0), 3.0)
+    w = _words(2)
+    with torch.no_grad():
+        a = child(x, px, w, taste, geo)[0]
+        b = child(x, px, torch.nn.functional.pad(w, (0, 0, 0, W.BUCKET - w.shape[1])), taste, geo)[0]
+    assert torch.allclose(a, b, atol=1e-4)
+
+
 def test_grow_into_words_adds_only_the_word_tensors():
     from pad.gen import config
     spec = importlib.util.spec_from_file_location("one3_grow", "probes/palette/one3_grow.py")
@@ -195,5 +212,8 @@ def test_encoder_zero_rows_for_padding_and_no_text():
     h = enc(["A red cat sits on a green mat.", "", "A dog."])
     assert h.shape[0] == 3 and h.shape[2] == 1024 and h.dtype == torch.float16
     on = h.abs().sum(-1) > 0
-    assert on[0].all() and not on[1].any() and 0 < on[2].sum() < on[0].sum()
-    assert enc(["", ""]).abs().sum() == 0
+    assert h.shape[1] == W.BUCKET and on[0, :5].all() and not on[0, -1] and not on[1].any()
+    assert 0 < on[2].sum() < on[0].sum()
+    assert enc(["", ""]).abs().sum() == 0 and enc(["", ""]).shape[1] == W.BUCKET
+    enc.floor = W.WMAX  # --fit's trial: the longest a batch can be
+    assert enc(["A dog."]).shape[1] == W.WMAX

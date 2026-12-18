@@ -1128,7 +1128,8 @@ def main():
     groups = [{"params": [p for p in net.parameters() if id(p) not in heads]}]
     groups += [{"params": [p for p in net.parameters() if id(p) in heads], "mult": r.head_lr}] if heads else []
     opt = torch.optim.AdamW(groups, r.lr, betas=r.betas, weight_decay=r.wd, fused=dev == "cuda")
-    fwd = torch.compile(net) if args.compile else net
+    # static: the word length takes few values (pad.gen.words.BUCKET), and the dynamic graph failed on them
+    fwd = torch.compile(net, dynamic=False) if args.compile else net
     amp = amp_dtype(dev)  # fp16 on a pre-Ampere card (T4), with the scaler; bf16 (scaler off, a pass-through) elsewhere
     scaler = torch.amp.GradScaler(dev, enabled=dev == "cuda" and amp == torch.float16)
     rows, trows = bench(D), train_bench(D)
@@ -1277,6 +1278,8 @@ def main():
             net.grad_ckpt = ck
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats()
+            if D.enc is not None:  # the longest caption a batch can carry, not this draw's: captions grow under the run
+                D.enc.floor = D.enc.wmax
             try:
                 micro(10 ** 9, 0)
                 torch.cuda.synchronize()
@@ -1289,6 +1292,8 @@ def main():
             finally:
                 net.zero_grad(set_to_none=True)
                 logs.clear()
+                if D.enc is not None:
+                    D.enc.floor = 0
 
         eff, fwd = B["mb"] * B["acc"], net  # eager: compiled steps take no more memory
         free, total = torch.cuda.mem_get_info()
@@ -1302,7 +1307,7 @@ def main():
         print(f"fit: micro-batch {B['mb']} x {B['acc']} (effective {B['mb'] * B['acc']}, the recipe's {eff}; LR x"
               f"{B['lrx']:.2f}), checkpointing {'on' if got[1] else 'off'} ({budget / 2 ** 30:.1f} GiB of "
               f"{total / 2 ** 30:.1f})", flush=True)
-        fwd = torch.compile(net) if args.compile else net
+        fwd = torch.compile(net, dynamic=False) if args.compile else net
     if args.held_only:
         harness.EVAL_EVERY = 600  # cheap: every 10 train-min
     elif args.eval_every:

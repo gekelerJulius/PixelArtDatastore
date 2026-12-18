@@ -19,6 +19,8 @@ import numpy as np
 
 ENC = "Qwen/Qwen3-0.6B"
 WMAX = 96      # tokens a caption: a ~35-word caption is ~45, the tags part ~20
+BUCKET = 32    # a batch's word length is padded up to a multiple: three shapes, each its own static torch.compile graph
+               # (on any length the dynamic graph's backward failed a stride check, 2026-12-18)
 KEEP = (0.9, 0.4)  # caption, tags: the caption is the deploy input; the tags a terse prompt's stand-in
 
 # Every image is pixel art, so naming the medium says nothing about the one in hand. The captioner is told not to
@@ -63,8 +65,9 @@ def compose(cap, tags, rng):
 
 
 class Encoder:
-    """The frozen LLM: texts -> (b, n, width) per-token states, n the batch's longest (<= WMAX), padding and empty
-    texts as zero rows, which is how one3.Net tells a word from none (a real token's averaged layer norm is never
+    """The frozen LLM: texts -> (b, n, width) per-token states, n the batch's longest rounded up to BUCKET (<= WMAX;
+    at least FLOOR, which --fit's trial sets to WMAX so it measures the longest batch), padding and empty texts as
+    zero rows, which is how one3.Net tells a word from none (a real token's averaged layer norm is never
     the zero vector). fp16 on a card (a T4 has no fast bf16), fp32 on the CPU"""
 
     def __init__(s, dev, repo=ENC, wmax=WMAX):
@@ -74,7 +77,7 @@ class Encoder:
         s.m = AutoModel.from_pretrained(repo, dtype=s.dt).to(dev).eval().requires_grad_(False)
         s.tok = AutoTokenizer.from_pretrained(repo)
         s.tok.padding_side = "right"  # causal: a real token never reads a pad to its right
-        s.dev, s.wmax, s.width = dev, wmax, s.m.config.hidden_size
+        s.dev, s.wmax, s.width, s.floor = dev, wmax, s.m.config.hidden_size, 0
 
     def __call__(s, texts):
         import torch
@@ -82,16 +85,19 @@ class Encoder:
         b = len(texts)
         on = [i for i, t in enumerate(texts) if t]
         if not on:
-            return torch.zeros(b, 1, s.width, device=s.dev, dtype=torch.float16)
+            return torch.zeros(b, s.length(1), s.width, device=s.dev, dtype=torch.float16)
         x = s.tok([texts[i] for i in on], padding=True, truncation=True, max_length=s.wmax,
                   return_tensors="pt").to(s.dev)
         with torch.no_grad():
             hs = s.m(**x, output_hidden_states=True).hidden_states[1:]  # each block's output; [0] is the embedding
             h = sum(F.layer_norm(v.float(), v.shape[-1:]) for v in hs) / len(hs)
         h = h * x["attention_mask"][..., None]
-        out = torch.zeros(b, h.shape[1], s.width, device=s.dev, dtype=torch.float16)
-        out[on] = h.half()
+        out = torch.zeros(b, s.length(h.shape[1]), s.width, device=s.dev, dtype=torch.float16)
+        out[on, :h.shape[1]] = h.half()
         return out
+
+    def length(s, n):
+        return min(s.wmax, max(s.floor, -(-n // BUCKET) * BUCKET))
 
 
 class Captions:
