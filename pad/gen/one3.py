@@ -12,6 +12,7 @@ outputs plus a learned CLEAR key; the slots' R, G, B come from heads on their to
 left out of this first version: the baseline is the simplest model, the plan an arm on top of it."""
 import argparse
 import dataclasses
+import functools
 import math
 import os
 import time
@@ -30,6 +31,7 @@ CLEAR, PAD, MASK = K, K + 1, K + 2   # pixel tokens past the slots
 NONE, CMASK = 256, 257         # a channel token's 'no colour here' and 'hidden'
 P = 16                         # plan blocks a side (8 px)
 SIG = 1152
+WMAX = 96                      # word tokens a caption (pad.gen.words.WMAX)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -48,6 +50,11 @@ class Arch:
     soft: bool = False  # self-conditioning: the previous pass's probabilities on the hidden tokens as an input (soft())
     detail: tuple = ()  # capacity where detail is decoded: residual convs at 128 x 128 at these dilations (one3_pyr12)
     detail_w: int = 0   # their width
+    words: int = 0      # every word into the trunk (todo 222 B): the encoder's width (pad.gen.words; Qwen3-0.6B 1024),
+                        # its per-token states as tokens beside the image's, the condition's 2-D vector then 3-D;
+                        # 0: the pooled SigLIP2 vector in one token
+    wbias: float = 0.0  # with words: the word keys' per-head logit bias at the fork (one3_words: -8, e^-8 of a
+                        # token's weight), so the forked net reads as its parent's no-caption path and learns to open them
 
 
 def _res(w, dil):
@@ -58,6 +65,17 @@ def _run(convs, h):
     for c in convs:
         h = h + F.gelu(c(F.gelu(h)))
     return h
+
+
+def _block(blk, z, mask, mod):
+    """pad.gen.one.Block with an additive attention bias (MASK) and adaLN's shift and scale on its two norms (MOD),
+    on the block's own weights, so a checkpoint without words loads as it is"""
+    sh1, sc1, sh2, sc2 = mod.chunk(4, -1)
+    q, k, v = blk.qkv(blk.n1(z) * (1 + sc1) + sh1).view(*z.shape[:2], 3, blk.h, -1).permute(2, 0, 3, 1, 4)
+    # the bias in the query's dtype: under fp16 autocast the trunk's stream is fp32 and q fp16, and SDPA takes a float
+    # mask only in the query's own
+    z = z + blk.o(F.scaled_dot_product_attention(q, k, v, attn_mask=mask.to(q.dtype)).transpose(1, 2).flatten(2))
+    return z + blk.mlp(blk.n2(z) * (1 + sc2) + sh2)
 
 
 class Net(nn.Module):
@@ -98,11 +116,36 @@ class Net(nn.Module):
             dw = a.detail_w
             s.din, s.rdx, s.dout = nn.Conv2d(a.w0, dw, 1), _res(dw, a.detail), nn.Conv2d(dw, a.w0, 1)
             nn.init.zeros_(s.dout.weight), nn.init.zeros_(s.dout.bias)
+        if a.words:  # made last; the bias near closed and adaLN at zero, so a fork reads as its parent's no-caption path
+            s.wproj = nn.Sequential(nn.LayerNorm(a.words), nn.Linear(a.words, d))
+            s.wkind = nn.Parameter(torch.randn(d) * 0.02)
+            s.wpos = nn.Parameter(torch.randn(1, WMAX, d) * 0.02)  # the encoder's states carry order; this its slot
+            s.wbias = nn.Parameter(torch.full((a.depth, a.heads), a.wbias))
+            # adaLN-single (PixArt-alpha, arXiv 2310.00426): one shift and scale of each block's two norms from the
+            # caption's mean word, the taste and the place, plus a per-block table; both start at zero (DiT's adaLN-Zero)
+            s.ada, s.ada_blk = nn.Linear(d, 4 * d), nn.Parameter(torch.zeros(a.depth, 4 * d))
+            nn.init.zeros_(s.ada.weight), nn.init.zeros_(s.ada.bias)
 
     def levels(s):
         """-> [(embedding, head, codes)] the plan's levels, coarsest first, the 8 px plan last"""
         a = s.arch
         return [*zip(s.pyr, s.pyrhead, a.pyr), (s.plan, s.phead, a.pk)] if a.pyr else [(s.plan, s.phead, a.pk)]
+
+    def word_tokens(s, sig, ct, cg, n0):
+        """-> (word tokens (b, n', d), each block's additive attention bias (depth, b, heads, 1, n0 + n'), each block's
+        adaLN shift and scale (depth, b, 1, 4d)) for SIG's per-token states after N0 trunk tokens. A word's key gets
+        its block's per-head bias, a padding position -1e4; n' is padded so the sequence is a multiple of 8 (the
+        memory-efficient kernel wants an aligned mask)"""
+        b, n = sig.shape[:2]
+        on = sig.abs().sum(-1) > 0                                       # (b, n)
+        w = s.wproj(sig.to(s.wkind.dtype)) + s.wpos[:, :n] + s.wkind
+        pad = -(n0 + n) % 8
+        w, on = F.pad(w, (0, 0, 0, pad)), F.pad(on, (0, pad))
+        keys = torch.where(on[None, :, None, None, :], s.wbias[:, None, :, None, None], -1e4)  # (depth, b, h, 1, n')
+        mask = torch.cat([keys.new_zeros(*keys.shape[:-1], n0), keys], -1)
+        mean = (w * on[..., None]).sum(1) / on.sum(1, keepdim=True).clamp(min=1)  # no word: zero
+        mod = (s.ada(F.silu(mean + ct + cg))[None] + s.ada_blk[:, None])[:, :, None]
+        return w, mask, mod
 
     grad_ckpt = False  # True: every block recomputes in the backward; an int n: the first n (the rest keep activations)
 
@@ -138,15 +181,25 @@ class Net(nn.Module):
         sl = sum(e(pal[..., c]) for c, e in enumerate(s.ch)) + s.slot + s.kind[1]
         if soft is not None:
             sl = sl + sum(f(soft[1][..., c, :].to(sl.dtype)) for c, f in enumerate(s.spc))
-        has = sig.abs().sum(1, keepdim=True) > 0
-        cs = torch.where(has, s.sig(sig.to(z.dtype)), s.nosig)
+        words = sig.dim() == 3  # (b, n, width) per-token states (arch.words), zero rows no word; else (b, SIG)
+        if words:  # the vector token reads as none, as the parent's no-caption path: the words carry the caption now
+            cs = s.nosig.expand(b, -1)
+        else:
+            has = sig.abs().sum(1, keepdim=True) > 0
+            cs = torch.where(has, s.sig(sig.to(z.dtype)), s.nosig)
         ok = ~taste.isnan()[:, None]
         ct = torch.where(ok, s.taste(taste.nan_to_num()[:, None].to(z.dtype)), s.notaste)
-        cond = torch.stack([cs, ct, s.geo(geo.to(z.dtype))], 1) + s.kind[2]
+        cg = s.geo(geo.to(z.dtype))
+        cond = torch.stack([cs, ct, cg], 1) + s.kind[2]
         z = torch.cat([z, sl, cond], 1)
+        mask = mod = None
+        if words:
+            w, mask, mod = s.word_tokens(sig, ct, cg, z.shape[1])
+            z = torch.cat([z, w.to(z.dtype)], 1)
         nck = len(s.blocks) if s.grad_ckpt is True else int(s.grad_ckpt)
         for j, blk in enumerate(s.blocks):
-            z = torch.utils.checkpoint.checkpoint(blk, z, use_reentrant=False) if s.training and j < nck else blk(z)
+            f = blk if not words else functools.partial(_block, blk, mask=mask[j], mod=mod[j])
+            z = torch.utils.checkpoint.checkpoint(f, z, use_reentrant=False) if s.training and j < nck else f(z)
         z = s.norm(z)
         n = (C // 4) ** 2
         zp, zs = z[:, :n], z[:, n:n + K]
@@ -332,7 +385,7 @@ class Data:
     """v3's rows; with v3_side's files beside them also each image's caption segments (s.tx), rows at reject_p >= rej
     left out, and held by copy/variant group rather than by id"""
 
-    def __init__(s, root, dev, rej=0.5, plan=False, pyr=(), pk=1024, text="text", pw=()):
+    def __init__(s, root, dev, rej=0.5, plan=False, pyr=(), pk=1024, text="text", pw=(), words=""):
         s.ix = np.load(f"{root}/index.npy")
         s.blob = np.memmap(f"{root}/maps.bin", np.uint8, "r")
         s.pals = np.load(f"{root}/pals.npy", mmap_mode="r")
@@ -346,10 +399,19 @@ class Data:
             s.row_img, held, keep = z["row_img"], z["held2"], ~(z["rej"][z["row_img"]] >= rej)
             if "taste" in z:  # by source (v3_side), where one_data's taste mixed in deal orders
                 s.taste = z["taste"][s.row_img]
-            s.tx = dict(np.load(f"{root}/{text}.npz"))  # text2: v3_text2.py's, with a weight a segment (w)
-            s.tx["vecs"] = np.load(f"{root}/{text}_vecs.npy", mmap_mode="r")
+            if not words:  # the words path composes text (Data.caption_text), not the segments' vectors: 650 MB spared
+                s.tx = dict(np.load(f"{root}/{text}.npz"))  # text2: v3_text2.py's, with a weight a segment (w)
+                s.tx["vecs"] = np.load(f"{root}/{text}_vecs.npy", mmap_mode="r")
         s.pw = np.asarray(pw or (1.0,) * len(KEEP), np.float32)  # a kept part's weight in the sum (Train.pw)
         s.pool, s.held, s.dev = np.flatnonzero(~held & keep), np.flatnonzero(held & keep), dev
+        s.caps = s.enc = s.nW = None
+        if words:  # every row its own caption, as words (pad.gen.words): only captioned rows train, kinds as before
+            from pad.gen.words import Captions
+            s.caps, kind = Captions(f"{root}/{words}"), np.load(f"{root}/kind.npy").astype(bool)
+            s.win_share = float(kind[s.pool].mean())  # the parent's mix of windows and whole images, kept
+            s.pool = s.pool[s.caps.has(s.pool)]
+            s.pool_k = (s.pool[~kind[s.pool]], s.pool[kind[s.pool]])
+            assert all(len(k) for k in s.pool_k), "the caption cache has no rows of one kind"
         s.plan = np.load(f"{root}/plan.npy", mmap_mode="r") if plan else None
         s.pk, s.lv, s.root, s.csig = pk, None, root, None
         if pyr:  # the levels come from the plan's codes per batch (pyramid(), probes/palette/v3_pyramid.py's centres)
@@ -363,10 +425,6 @@ class Data:
         crop_sig.npy (a memmap beside the data, crop_done.npy its flags), so a later visit or run reads it free;
         cbuf[:nc] lists the encoded training windows, which step() replays (Train.crop_replay)"""
         from numpy.lib.format import open_memmap
-
-        from pad import nouns
-        from pad.gen.caption_match import CONTAINERS
-        from pad.gen.siglip import Sig
         r, n = s.root, len(s.ix)
         mk = lambda f, dt, sh: open_memmap(f, "r+") if os.path.exists(f) else open_memmap(f, "w+", dt, sh)
         s.csig, s.cdone = mk(f"{r}/crop_sig.npy", np.float16, (n, SIG)), mk(f"{r}/crop_done.npy", np.bool_, (n,))
@@ -376,11 +434,8 @@ class Data:
         c = np.flatnonzero(s.cdone & s.win & s.inpool)
         s.cbuf, s.nc = np.empty(n, np.int64), len(c)  # the encoded training windows, the ones replay draws from
         s.cbuf[:s.nc] = c
-        s.tower = Sig(s.dev)
-        h = nouns.head()
-        s.nW = torch.from_numpy(h["W"]).float().to(s.dev)
-        s.nb = torch.from_numpy(h["b"]).float().to(s.dev)
-        s.nok = torch.tensor([str(w) not in CONTAINERS for w in h["vocab"]], device=s.dev)
+        s.tower = None  # loaded at the first window not yet encoded: with captions as words every one is
+        s._nouns()
         s.nvec = torch.from_numpy(np.load(f"{r}/noun_vecs.npy")).float().to(s.dev)
 
     def tilt(s, cut, path="scratchpad/pref_head.pkl"):
@@ -390,7 +445,8 @@ class Data:
         patch of sky cut from a 4.5 scene is not a 4.5, hence its own. Cached beside the data by cut and count"""
         import pickle
         whole = s.pool[~s.win[s.pool]] if s.csig is not None else s.pool
-        wins = np.sort(s.cbuf[:s.nc]) if s.csig is not None else np.zeros(0, np.int64)
+        # the encoded training windows (cbuf's set at load), from the pool, so a caption cache's cut applies
+        wins = s.pool[s.win[s.pool] & s.cdone[s.pool]] if s.csig is not None else np.zeros(0, np.int64)
         f = f"{s.root}/taste_hi_{cut}_{len(whole)}_{len(wins)}.npy"
         if os.path.exists(f):
             return np.load(f)
@@ -412,6 +468,9 @@ class Data:
         rows = np.asarray(rows)
         need = [r for r in rows if s.win[r] and not s.cdone[r]]
         if need:
+            if s.tower is None:
+                from pad.gen.siglip import Sig
+                s.tower = Sig(s.dev)
             xs = []
             for r in dict.fromkeys(need):
                 o, n, h, w = s.ix[r]
@@ -426,6 +485,48 @@ class Data:
             new = u[s.inpool[u]]
             s.cbuf[s.nc:s.nc + len(new)], s.nc = new, s.nc + len(new)
         return np.where(s.win[rows][:, None], s.csig[rows], s.sig[rows]).astype(np.float32)
+
+    def draw(s, rng, n):
+        """-> N training rows; with captions as words, a window at the pool's own share of windows (the captioned rows
+        come in another mix: the captioner runs whole images and the encoded windows), else uniform over the pool"""
+        if s.caps is None:
+            return rng.choice(s.pool, n)
+        w = rng.random(n) < s.win_share
+        h, k = s.pool_k
+        return np.where(w, k[rng.integers(len(k), size=n)], h[rng.integers(len(h), size=n)])
+
+    def _nouns(s):
+        from pad import nouns
+        from pad.gen.caption_match import CONTAINERS
+        h = nouns.head()
+        s.nW = torch.from_numpy(h["W"]).float().to(s.dev)
+        s.nb = torch.from_numpy(h["b"]).float().to(s.dev)
+        s.nok = torch.tensor([str(w) not in CONTAINERS for w in h["vocab"]], device=s.dev)
+        s.vocab = [str(w) for w in h["vocab"]]
+
+    def tags(s, rows):
+        """-> [[noun]] each row's tags off its own image vector: at most 12 at the noun head's P(yes) >= nouns.CUT,
+        likeliest first (caption()'s window tags, as text)"""
+        from pad import nouns
+        if s.nW is None:
+            s._nouns()
+        V = s.crop_vecs(rows) if s.csig is not None else s.sig[np.asarray(rows)].astype(np.float32)
+        P = torch.sigmoid(torch.from_numpy(V).to(s.dev) @ s.nW + s.nb).masked_fill(~s.nok, 0)
+        top = P.topk(min(12, P.shape[1]), -1)
+        ok = (top.values >= nouns.CUT).cpu().numpy()
+        return [[s.vocab[i] for i, o in zip(ix, oo) if o] for ix, oo in zip(top.indices.cpu().numpy(), ok)]
+
+    def caption_text(s, rows, rng):
+        """-> [str] each row's caption composed for this visit (pad.gen.words.compose): its own caption and tags"""
+        from pad.gen.words import compose
+        return [compose(c, t, rng) for c, t in zip(s.caps.get(np.asarray(rows)), s.tags(rows))]
+
+    def caption_words(s, rows, rng):
+        """-> (b, n, width) the composed captions' per-token states (pad.gen.words.Encoder, loaded on first use)"""
+        if s.enc is None:
+            from pad.gen.words import Encoder
+            s.enc = Encoder(s.dev)
+        return s.enc(s.caption_text(rows, rng))
 
     def caption(s, rows, rng):
         """-> (b, SIG) one composed caption vector a row (zero where the image has no segment): each part kept at
@@ -780,6 +881,8 @@ class Train:
     sparse_t: float = 0.0
     texp: float = 0.0         # hide's TEXP: t from the density exp(texp t), not U^(1/rp); 23 puts 90% at t >= 0.9
     tmix: float = 0.0         # hide's TMIX: that share of texp's rows uniform on [0, 1] (mid-draw, near-complete)
+    words: str = ""           # with arch.words: the caption cache under data (probes/palette/v3_captions.py's caps.npz);
+                              # every row conditions on its own caption's words, only captioned rows train
     taste_tilt: float = 0.0   # the share of a micro-batch's rows swapped for rows whose own image scores taste >=
     taste_cut: float = 0.0    # taste_cut (Data.tilt): the quality anneal in the decay tail (owner 2026-12-16: 3.5);
                               # both 0 off, so a checkpoint from before them resumes
@@ -843,6 +946,8 @@ def held(net, D, rows, phase_a=0.0, pal_joint=0.0):
 @torch.no_grad()
 def _held(net, D, rows, phase_a, pal_joint):
     m, pal, sig, taste, geo, plan = D.batch(rows, np.random.default_rng(0), flip=False)
+    if D.caps is not None:  # the eval's caption (read()'s), not the image vector the net no longer reads
+        sig = D.caption_words(rows, np.random.default_rng(0))
     a = net.arch
     with torch.autocast(m.device.type, amp_dtype(m.device.type), enabled=m.device.type == "cuda"):
         x, px, qx, use = hide(m, pal, np.random.default_rng(1), 1.0, plan=plan, pk=a.pk, pyr=a.pyr, pyr_w=a.pyr_w,
@@ -890,24 +995,28 @@ def read(net, D, rows, judges, spec, seed=0, tj=None, phase_a=0.0, pal_joint=0.0
     size = torch.from_numpy(D.ix[rows][:, 2:4]).to(m.device)
     rr = [render(m[j].cpu().numpy(), pal[j].cpu().numpy(), *(int(v) for v in size[j])) for j in range(len(rows))]
     reals = [a for a, _ in rr]
+    words = D.caps is not None  # the net reads captions only: the image-vector draw is gone, the caption draw stays
     with torch.autocast(m.device.type, amp_dtype(m.device.type), enabled=m.device.type == "cuda"):
         kept = []
-        ims, ims4 = _draws(net, sig, taste, geo, size, spec, seed, kept if D.lv else None)
-        cv = D.caption(rows, np.random.default_rng(0)) if D.tx else None
-        caps, caps4 = _draws(net, cv, taste, geo, size, spec, seed) if D.tx else (None, None)
-        hi = _draws(net, cv, torch.full_like(taste, HI), geo, size, spec, seed) if D.tx and tj and hi else (None, None)
+        ims, ims4 = (None, None) if words else _draws(net, sig, taste, geo, size, spec, seed, kept if D.lv else None)
+        txt = bool(D.tx) or words
+        cv = (D.caption_words if words else D.caption)(rows, np.random.default_rng(0)) if txt else None
+        caps, caps4 = _draws(net, cv, taste, geo, size, spec, seed, kept if words and D.lv else None) if txt else \
+            (None, None)
+        hi = _draws(net, cv, torch.full_like(taste, HI), geo, size, spec, seed) if txt and tj and hi else (None, None)
         hi, hi4 = hi
     a = net.arch
     met = held(net, D, rows, phase_a, pal_joint)
     if train_rows is not None:
         met.update(train_ce(net, D, train_rows, phase_a, pal_joint))
-    met.update(judges(ims))
+    if ims:
+        met.update(judges(ims))
     if kept:
         lv = [torch.cat(v) for v in zip(*kept)]
         for c, back, k in zip(lv, pyramid(lv[-1], D.cen, D.lv, a.pk), a.pyr):
             code = (c < k) & (back < k)
             met[f"plan_agree{c.shape[1]}"] = float(((c == back) & code).sum() / code.sum().clamp(min=1))
-    sheet = {"real": reals[:32], "draw": ims[:32]}
+    sheet = {"real": reals[:32]} | ({"draw": ims[:32]} if ims else {})
     if caps:
         met.update({f"cap_{k}": v for k, v in judges(caps).items()})
         sheet["cap"] = caps[:32]
@@ -917,7 +1026,11 @@ def read(net, D, rows, judges, spec, seed=0, tj=None, phase_a=0.0, pal_joint=0.0
                 h = tj(a)
                 met.update(tj.summary(h, name))
                 if name == "cap_":  # the real is the yardstick: how well its own image answers the same caption
-                    T = cv.float().cpu().numpy()
+                    if words:  # the caption's SigLIP2 text vector, as the vector path's composed caption was
+                        from pad.gen.words import siglip_text
+                        T = siglip_text(D.caption_text(rows, np.random.default_rng(0)))
+                    else:
+                        T = cv.float().cpu().numpy()
                     met.update(follow(h["vec"], T, "cap_follow_") | follow(tj([b for _, b in rr])["vec"], T, "real_follow_"))
         if hi:
             sheet["hi"] = hi[:32]
@@ -984,9 +1097,16 @@ def main():
     r = config.load(args.recipe, Train, args.set)
     torch.set_float32_matmul_precision("high")
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    D = Data(r.data, dev, r.rej, plan=bool(r.arch.pk), pyr=r.arch.pyr, pk=r.arch.pk, text=r.text, pw=tuple(r.pw))
+    assert bool(r.words) == bool(r.arch.words), "train.words (the caption cache) and arch.words go together"
+    D = Data(r.data, dev, r.rej, plan=bool(r.arch.pk), pyr=r.arch.pyr, pk=r.arch.pk, text=r.text, pw=tuple(r.pw),
+             words=r.words)
     if r.crop_text:
         D.crops()
+    if D.caps is not None:  # the encoder on the card before --fit measures what is left of it
+        from pad.gen.words import Encoder
+        D.enc = Encoder(dev)
+        print(f"words: {len(D.pool)} captioned training rows ({len(D.pool_k[1])} windows, drawn at {D.win_share:.3f}),"
+              f" {D.caps.has(bench(D)).mean():.3f} of the bench captioned; {D.enc.width}-wide states", flush=True)
     if r.taste_tilt:
         assert r.taste_cut > 0, "taste_tilt needs a taste_cut"
         D.hi = D.tilt(r.taste_cut)
@@ -1025,21 +1145,25 @@ def main():
         """one micro-batch J of step I: forward, backward of its share of the step's loss -> its loss"""
         rng = np.random.default_rng(1000003 * i + 13 + 7919 * j)
         n = B["mb"]
-        rows = rng.choice(D.pool, n)
-        if r.crop_text and r.crop_replay and D.nc:  # replay: fewer windows through the tower a step
+        rows = D.draw(rng, n)
+        if r.crop_text and r.crop_replay and D.nc and D.caps is None:  # replay: fewer windows through the tower a step
             sw = D.win[rows] & (rng.random(n) < r.crop_replay)
             rows = np.where(sw, D.cbuf[rng.integers(D.nc, size=n)], rows)
         if r.taste_tilt:  # after the replay, so a tilted window stays the encoded one its score was read from
             rows = np.where(rng.random(n) < r.taste_tilt, D.hi[rng.integers(len(D.hi), size=n)], rows)
         m, pal, sig, taste, geo, plan = D.batch(rows, rng)
-        sig = noised(sig, r.sig_noise, rng)
-        capr = torch.zeros(n, dtype=torch.bool, device=dev)
-        if D.tx and r.text_share:
-            cap = D.caption(rows, rng)
-            capr = torch.from_numpy(rng.random(n) < r.text_share).to(dev) & (cap.abs().sum(1) > 0)
-            sig = torch.where(capr[:, None], cap, sig)
+        if D.caps is not None:  # every row its own caption's words: the image vector is only a read-back (rule 15)
+            sig = D.caption_words(rows, rng)
+            capr = sig.abs().sum((1, 2)) > 0
+        else:
+            sig = noised(sig, r.sig_noise, rng)
+            capr = torch.zeros(n, dtype=torch.bool, device=dev)
+            if D.tx and r.text_share:
+                cap = D.caption(rows, rng)
+                capr = torch.from_numpy(rng.random(n) < r.text_share).to(dev) & (cap.abs().sum(1) > 0)
+                sig = torch.where(capr[:, None], cap, sig)
         keep = torch.from_numpy(rng.random(n) >= r.sig_drop).to(dev)
-        sig, capr = sig * keep[:, None], capr & keep
+        sig, capr = sig * keep.view(-1, *[1] * (sig.dim() - 1)), capr & keep
         taste = torch.where(torch.from_numpy(rng.random(n) < r.taste_drop).to(dev), float("nan"), taste)
         a = r.arch
         x, palx, planx, use = hide(m, pal, rng, r.rp, r.pe, plan, r.pp, a.pk, a.pyr, a.pyr_w, a.pal_w, r.phase_a,
@@ -1113,8 +1237,9 @@ def main():
                           phase_a=r.phase_a, pal_joint=r.pal_joint, hi=args.hi, train_rows=trows)
         print(f"eval step {i} ({t / 60:.0f} train-min): " + "  ".join(f"{k} {v:.4f}" for k, v in met.items()
                                                                        if isinstance(v, float)), flush=True)
-        key = "cap_dino_fd32" if D.tx else "dino_fd32"  # deploy has only text: best.pt follows the caption read
-        return harness.Eval(met, key, sheet, ("dino_fd32", "clip_fd32", "held_pix_ce"))
+        key = "cap_dino_fd32" if D.tx or D.caps is not None else "dino_fd32"  # deploy has only text: best.pt follows it
+        side = ("cap_clip_fd32", "held_pix_ce") if D.caps is not None else ("dino_fd32", "clip_fd32", "held_pix_ce")
+        return harness.Eval(met, key, sheet, side)
 
     if args.eval_only:
         ck = torch.load(args.eval_only, map_location=dev, weights_only=False)

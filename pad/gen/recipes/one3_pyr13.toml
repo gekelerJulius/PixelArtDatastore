@@ -113,6 +113,7 @@ texp = 15.0        # pyr13 (pyr12: 46): with tmix 71% of phase B rows at t >= 0.
 tmix = 0.1         # pyr13: 10% of phase B rows t uniform on [0, 1], so 1% below 0.1
 taste_tilt = 0.0   # the quality anneal: a share of each batch from rows whose own image scores >= taste_cut (Data.tilt)
 taste_cut = 0.0
+words = ""         # the caption cache for arch.words (one3_words); "" the pooled vector
 [train.arch]
 d = 512
 depth = 12
@@ -128,3 +129,5 @@ pal_w = [0.45, 1.0] # the palette with the 4 x 4, 8 x 8 and 16 x 16 levels: afte
 soft = true         # each pass reads the last one's probabilities on the hidden tokens; the draw carries them
 detail = [1, 2, 4, 1, 2, 1]  # the detail branch: residual 3x3 convs at 128 x 128, these dilations
 detail_w = 128      # its width (the w0 path: 64)
+words = 0           # every word into the trunk (one3_words); 0 off
+wbias = 0.0

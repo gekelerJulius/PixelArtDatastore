@@ -191,6 +191,7 @@ def run(out, train_s, recipe, net, ema, opt, *, step, evaluate, plateau=0.0, pat
                 best = min(best, b["best"])
         if best_key and best < 9e9:
             bests.setdefault(best_key, best)  # a file from before `bests`: its one tracked best
+    ck = b = None  # loaded onto the card: held for the whole run otherwise (~0.8 GB for one3's net, EMA and moments)
     save = lambda path="last.pt": _save(f"{out}/{path}", net, ema, opt, i, t, best, best_key, recipe, bests, stale)
     fails, loss = 0, None
 

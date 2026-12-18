@@ -169,7 +169,7 @@ def test_plan_pyramid_trains_and_draws():
     pa = O.loss(net, m, pal, x, px, sig, taste, geo, True, plan, qx)[0]
     assert pa[a].isfinite().all() and torch.allclose(pa[~a], rows[0][~a], equal_nan=True)  # B rows as before
     assert all(h.weight.grad is not None for h in net.pyrhead)
-    fake = type("D", (), {"batch": lambda s, rows, rng, flip=True: (m, pal, sig, taste, geo, plan)})()
+    fake = type("D", (), {"caps": None, "batch": lambda s, rows, rng, flip=True: (m, pal, sig, taste, geo, plan)})()
     hv = O.held(net.eval(), fake, np.arange(8), 0.5)
     assert all(np.isfinite(hv[f"held_front{s}_ce"]) for s in (1, 2, O.P))  # every level read at its frontier
     torch.rand(3)  # the masks are fixed whatever state torch's RNG is in, and held() leaves that state as it was
@@ -416,7 +416,7 @@ def test_taste_tilt_scores_each_rows_own_vector(tmp_path):
     D.sig[:, 0] = [5, 1, 5, 5, 5, 5]  # a window's stored vector is its source's
     D.csig[:, 0] = [0, 0, 1, 5, 5, 0]
     D.root, D.pool, D.win = str(tmp_path), np.arange(5), np.array([0, 0, 1, 1, 1, 1], bool)
-    D.cbuf, D.nc = np.array([4, 2, 0, 0, 0, 0]), 2  # windows 4 and 2 encoded, 3 not
+    D.cdone = np.isin(np.arange(6), [4, 2])  # windows 4 and 2 encoded, 3 not
     head = LinearRegression()
     head.coef_, head.intercept_ = np.eye(O.SIG + 1)[1], 0.0  # the score is the vector's axis 0 (after one text column)
     with open(tmp_path / "head.pkl", "wb") as f:

@@ -37,6 +37,7 @@ mkdir -p $M && mv /content/dl/runs $M/runs
 ph "ckpt store hf placed"
 HF_HUB_CACHE=/content/hf python -c "
 from huggingface_hub import snapshot_download as s
-for r in ['openai/clip-vit-base-patch32','google/siglip2-so400m-patch14-384','facebook/dinov2-small']: s(r)
+for r in ['openai/clip-vit-base-patch32','google/siglip2-so400m-patch14-384','facebook/dinov2-small',
+          'Qwen/Qwen3-0.6B']: s(r)  # the words path's encoder (pad.gen.words)
 " >> /content/hf.log 2>&1; ph "hf public models rc=$?"
 ph DONE

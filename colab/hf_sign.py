@@ -9,6 +9,10 @@ urls, tar = [], tarfile.open(f"{out}/small.tar", "w")
 for repo, rt, top, pre in [("slasher366/pad-data", "dataset", "data", "datasets/"), ("slasher366/pad-runs", "model", "runs", "")]:
     for f in api.list_repo_tree(repo, repo_type=rt, recursive=True):
         if not hasattr(f, "size") or f.path.startswith("test/") or f.path.startswith("."): continue
+        # evalck/ holds checkpoints copied aside for re-evals: only an eval VM (ONLY=evalck/...) stages them, and
+        # then none of the training run folder
+        only = os.environ.get("ONLY")
+        if top == "runs" and (not f.path.startswith(only) if only else f.path.startswith("evalck/")): continue
         u = f"https://huggingface.co/{pre}{repo}/resolve/main/{f.path}"
         r = s.get(u, allow_redirects=False)
         loc = r.headers.get("location", "")

@@ -9,12 +9,34 @@
   a small frozen LLM into the trunk's joint attention. Yardstick: cap_follow_top5 on a whole-image caption bench (at
   least 256 rows, a second judge from another family), paired against one3_pyr13's best checkpoint, with
   cap_dino_fd32 as the guard (no more than 1.0 worse).
-* **Code ready** — the bake-off: `probes/palette/captioner_bakeoff.py`, its 700 rows rendered and tagged
-  (2026-12-17; 9.1 tags a row). The rest no. The window-vector cache (`Data.crops`, `crop_sig.npy`) is the
-  pattern for the caption cache.
-* **Time** — about a day of code and CPU checks. The captioner bake-off runs on Kaggle's free T4s. Then captioning:
-  an estimated 10-19 L4 hours (17-32 CU, the binding cost, measured in its first 10 minutes), or Kaggle's free weekly
-  T4 hours if a T4-capable engine is fast enough there. Then a warm-started fork of a few hundred train-min.
+* **Code ready** — yes (2026-12-18). Part B: `pad/gen/words.py` (encoder, composer, cache, medium strip),
+  `one3.Net` with `arch.words`, `Data.draw` / `caption_words`, recipe `one3_words.toml`, `colab/run_words.sh`, tests
+  in `tests/test_gen_one3_words.py`. The fork gate passes (below). Part A: `probes/palette/v3_captions.py` (order,
+  pack, run, merge), running on Kaggle since 2026-12-18 01:10.
+* **Time** — captioning on Kaggle's free T4s: ~600 img/min on two cards, so ~400k rows a 11 h run and the 2.7M rows in
+  about 7 runs (2-3 weeks of the weekly quota). The fork starts on the first ~500k (owner 2026-12-18: train on a
+  Colab T4): 6 train-h, about 8 h of T4 with staging and evals, ~10 of the 15.5 CU left.
+
+## Where it stands (2026-12-18)
+
+**Every row is captioned afresh, whole images included.** The home store's caption text is off line with the home
+machine (todo 219), and data v3 on HF holds only the segments' SigLIP2 vectors, so no whole image can keep its
+description as text. `v3_captions.py rows` orders 2.7M rows: one3.bench's 256 held rows first, then the 753,451
+encoded training windows and the 1,946,008 whole training images interleaved at the pool's window share (0.801),
+which `Data.draw` keeps when only captioned rows train. Any prefix of the order is a sample the run can draw.
+
+**The captioner: Qwen3-VL-4B with no tags in the prompt (q4), on vLLM.** It is level with the tag-primed q4n on
+retrieval (-0.017 [-0.053, +0.019] R@1 within kind), 27% faster, and needs nothing but the pixels. vLLM refuses its
+vision path on a T4 only for flash attention: with the encoder on torch SDPA (`mm_encoder_attn_backend`) one Kaggle
+T4 wrote the 700 bake-off rows at 304 img/min, against 168 on transformers, and 91% of its captions were the
+transformers engine's word for word (fp16 rounding moves the rest). An L4 on vLLM read 739-893 img/min (q4n at 64 and
+256 sequences, q4 at 256; 1,057 at 256 px), all at 100% utilisation: at its measured 2.73 CU an hour, 2.7M rows would
+cost ~150 CU, so the free T4s do it.
+
+**The fork reads as its parent.** `probes/palette/one3_words_fork.py` on lr_x04_taste (32 bench rows, tags-only
+captions, paired by row): the fork's held CE minus the parent's on no caption, pix +0.00000 [-0.0000001,
++0.0000001], pal -0.00004 [-0.0001, -0.000003], plan -0.00005 [-0.0002, +0.00004]. The parent's own caption vector
+reads pal -0.031 [-0.065, -0.003] and plan -0.174 [-0.416, -0.018] against no caption: what the words must win back.
 
 Planned with the owner on 2026-12-16, after the weakness review. The owner prefers the correct, principled fix over
 a cheap one that turns into patchwork. Start once one3_pyr13's decay tail has ended, and fork from its last
@@ -131,6 +153,14 @@ The design recent text-to-image models share, at our size:
    initialised at zero (DiT's finding for a global condition, part 42's finding 4).
 4. **Removed:** the SigLIP caption token and the image-vector rows (text_share 1.0). Once every row has a caption,
    the image vector is only a read-back (rule 15).
+
+**As built (2026-12-18).** The encoder is Qwen3-0.6B (1024 wide, 28 blocks), each block's states layer-normed and
+averaged, padding as zero rows; on the card fp16, on the CPU bf16. A row's text is its caption (KEEP 0.9) and its
+tags off its own vector (0.4), at least one; guidance drops both on 10% of rows. Words get a learned position
+(`wpos`) beside the type embedding. adaLN is adaLN-single (PixArt-alpha): one Linear from the mean word, taste and
+place, plus a per-block table, both zero, so 1.65M new parameters in all. The bias goes in as SDPA's float mask, the
+sequence padded to a multiple of 8. The vector token stays in the sequence as the no-caption token the parent drew
+from. Draw evals on this path draw from the caption only (cap_*), half the old eval's draws.
 
 **Warm start.** Fork from one3_pyr13's last checkpoint: plan, palette and pixels carry over. The word tokens' keys
 get a learned per-head logit bias initialised at -8, so the fork first reads as its parent's unconditional path and

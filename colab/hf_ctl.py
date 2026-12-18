@@ -1,17 +1,19 @@
-"""The controller for a reclaim-prone Colab run staged from HF (no Drive, no token on the VM). It runs on an L4 when it
-can get one and a T4 otherwise. It syncs the run folder to slasher366/pad-runs every few minutes, and on a reclaim it
-brings up a new runtime that resumes from the synced last.pt. While on a T4 it asks for an L4 every 30 min. Once an
-L4 has staged, the next synced last.pt hands the run over: the T4 stops and the L4 resumes from that save. Every
-runtime stops at the run's END, when the run dies, or when this controller exits.
+"""The controller for a reclaim-prone Colab run staged from HF (no Drive, no token on the VM). It asks for the cards in
+PAD_GPUS in order (default "L4 T4": an L4 once, a T4 if none) and keeps the one it gets until the run ends or the
+card is reclaimed: Colab has never granted a second runtime beside a held T4, so asking for an L4 upgrade only
+spent calls. It syncs the run folder to slasher366/pad-runs every few minutes, and on a reclaim it brings up a new
+runtime that resumes from the synced last.pt. PAD_RUN names the VM's run script (default run13.sh). Every runtime
+stops at the run's END, when the run dies, or when this controller exits.
 Usage: hf_ctl.py BASE  |  hf_ctl.py --adopt SESSION GPU  (take over a runtime already staging or running)"""
 import os, re, subprocess, sys, time
 from huggingface_hub import HfApi, CommitOperationAdd
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get("PAD_HF_WORK", "/tmp/pad_hf")  # code.tgz goes here; signed links and sync parts are written here
 REPO, RUN = "slasher366/pad-runs", "one3_pyr13_colab"; M = f"/content/mirror/runs/{RUN}"
-UPGRADE_S, STAGE_S = 1800, 4200
+STAGE_S, GPUS, RS = 4200, os.environ.get("PAD_GPUS", "L4 T4").split(), os.environ.get("PAD_RUN", "run13.sh")
+TRAIN = "pad.gen.one3|one3_ladder"  # a run script's trainers: what counts as the run being alive
 api = HfApi(token="proxy-injected"); env = dict(os.environ, PYTHON_KEYRING_BACKEND="keyrings.alt.file.PlaintextKeyring")
-cur, gpu, cand, cand_t0, last_try, k = None, None, None, 0.0, 0.0, 0
+cur, gpu, k = None, None, 0
 def log(*a): print(time.strftime("%m-%d %T"), *a, flush=True)
 def sh(cmd, t=600):
     try: return subprocess.run(cmd, shell=True, env=env, capture_output=True, text=True, timeout=t)
@@ -79,7 +81,13 @@ def sync(base):
         log("commit failed", str(e)[:200]); return base, False
     paths = [o.path_in_repo.split("/", 1)[1] for o in ops]
     try:
-        if any(p.endswith(".pt") for p in paths): api.super_squash_history(REPO)  # old checkpoints out, or 100 GB fills
+        if any(p.endswith(".pt") for p in paths):
+            api.super_squash_history(REPO)
+            # a squash only unreferences the old checkpoints: their LFS blobs keep counting against the 100 GB private
+            # limit until deleted (it filled on 2026-12-17 with 49 old last.pt), so the unreferenced ones go too
+            live = {f.lfs.sha256 for f in api.repo_info(REPO, files_metadata=True).siblings if f.lfs}
+            old = [f for f in api.list_lfs_files(REPO) if f.file_oid not in live]
+            if old: api.permanently_delete_lfs_files(REPO, old, rewrite_history=False)
     except Exception as e: log("squash failed", str(e)[:200])
     log("synced", ", ".join(paths))
     for o in ops: os.remove(o.path_or_fileobj)
@@ -89,7 +97,7 @@ def sign():
 def provision(s):
     """Uploads what stage.sh needs and starts it, detached; stage_state() reads how it went"""
     sign()
-    for f, to in [(f"{WORK}/code.tgz", "code.tgz"), (f"{HERE}/hf_stage.sh", "stage.sh"), (f"{HERE}/run13.sh", "run13.sh"),
+    for f, to in [(f"{WORK}/code.tgz", "code.tgz"), (f"{HERE}/hf_stage.sh", "stage.sh"), (f"{HERE}/{RS}", RS),
                   (f"{WORK}/sig/urls.txt", "urls.txt"), (f"{WORK}/sig/small.tar", "small.tar")]:
         sh(f"timeout 600 colab upload -s {s} {f} /content/{to}", 700)
     ex("chmod +x /content/*.sh; setsid nohup /content/stage.sh > /content/stage.out 2>&1 < /dev/null &", s=s)
@@ -104,58 +112,29 @@ def wait_stage(s):
         if st: return st == "DONE"
         time.sleep(60)
     log("stage timeout", s); return False
-def running(s=None): return "RUNNING" in ex("pgrep -f pad.gen.one3 >/dev/null && echo RUNNING", s=s)
+def running(s=None): return "RUNNING" in ex(f"pgrep -f '{TRAIN}' >/dev/null && echo RUNNING", s=s)
 def launch(s):
     if running(s): log("already running on", s); return
-    ex("cd /content; (D=/content/mirror PAD_SAVE_S=900 setsid nohup /content/run13.sh > /content/run13.out 2>&1 < /dev/null &)", s=s)
+    ex(f"cd /content; (D=/content/mirror PAD_SAVE_S=900 setsid nohup /content/{RS} > /content/run.out 2>&1 < /dev/null &)", s=s)
     time.sleep(90); log("launched on", s, ":", ex("tail -2 /content/run.log; pgrep -f pad.gen.one3 | head -1", s=s).strip())
 def bringup():
-    """L4 first, T4 if none, every 5 min until one stages; returns its listing"""
+    """the cards in GPUS order, every 5 min until one stages; returns its listing"""
     global cur, gpu
     fails = 0
     while True:
-        for g in ("L4", "T4"):
+        for g in GPUS:
             s = new(g)
             if s: break
         else:
-            log("no L4 or T4, retry in 5 min"); time.sleep(300); continue
+            log(f"none of {GPUS}, retry in 5 min"); time.sleep(300); continue
         cur, gpu = s, g; provision(s)
         if wait_stage(s): break
         log("stage failed on", s); stop(s); cur = None; fails += 1
         if fails >= 3: raise SystemExit("STAGE_FAILED 3 times: needs a look")
         time.sleep(60)
     base = listing(); log("staged on", cur, gpu, ";", len(base), "run files"); launch(cur); return base
-def refresh_runs(s):
-    """Replaces the staged run folder on `s` with what pad-runs holds now (the T4's last save)"""
-    sign()
-    for f in ("urls.txt", "small.tar"): sh(f"timeout 600 colab upload -s {s} {WORK}/sig/{f} /content/{f}", 700)
-    o = ex("cd /content && rm -rf dl2 && mkdir dl2 && tar -xf small.tar -C dl2 --wildcards 'runs/*' && "
-           "grep '^runs/' urls.txt | xargs -n2 -P8 sh -c 'mkdir -p \"$(dirname /content/dl2/$0)\" && "
-           "curl -sfL --retry 5 -o \"/content/dl2/$0\" \"$1\" || echo FAIL' && rm -rf mirror/runs && mv dl2/runs mirror/runs "
-           "&& echo REFRESHED", 1200, s=s)
-    return "REFRESHED" in o and "FAIL" not in o
-def upgrade(base, pt_synced):
-    """While on a T4: an L4 every 30 min; a staged one takes over at the next synced last.pt. Returns the base"""
-    global cur, gpu, cand, cand_t0, last_try
-    if cand is None:
-        if time.time() - last_try < UPGRADE_S: return base
-        last_try = time.time(); s = new("L4")
-        if s: cand, cand_t0 = s, time.time(); provision(s); log("L4", s, "staging beside the T4")
-        return base
-    st = stage_state(cand)
-    if st in ("GONE", "FAILED") or (not st and time.time() - cand_t0 > STAGE_S):
-        log("L4 candidate", cand, st or "timeout"); stop(cand); cand = None; return base
-    if st != "DONE" or not pt_synced: return base
-    log("handover: last.pt is on HF, stopping the run on", cur)
-    ex("pkill -f run13.sh; pkill -f pad.gen.one3; sleep 5", 60)
-    base, _ = sync(base)  # the logs and metrics written since
-    old = cur; stop(old)
-    if not refresh_runs(cand):
-        log("refresh failed on", cand, "; back to a T4 resume"); stop(cand); cand = None; return bringup()
-    cur, gpu, cand = cand, "L4", None
-    base = listing(); launch(cur); return base
 def main():
-    global cur, gpu, cand, BASE
+    global cur, gpu, BASE
     if "--adopt" in sys.argv:
         a = [x for x in sys.argv[1:] if not x.startswith("--")]; cur, gpu, BASE = a[0], a[1], "r"
         log("adopt", cur, gpu)
@@ -169,20 +148,15 @@ def main():
         time.sleep(180)
         if not alive():
             log("GONE:", cur, "reclaimed")
-            if cand and stage_state(cand) in ("", "DONE") and wait_stage(cand):
-                if refresh_runs(cand):
-                    cur, gpu, cand = cand, "L4", None; base = listing(); launch(cur); dead = 0; continue
-                stop(cand); cand = None
             base = bringup(); dead = 0; continue
-        base, pt = sync(base)
-        st = ex("grep -q END /content/run.log && echo RUN_END_SEEN; pgrep -f pad.gen.one3 >/dev/null && echo RUNNING; "
+        base, _ = sync(base)
+        st = ex(f"grep -q END /content/run.log && echo RUN_END_SEEN; pgrep -f '{TRAIN}' >/dev/null && echo RUNNING; "
                 "grep -o 'step [0-9]* ([0-9.]* train-min)' /content/main.log | tail -1")
         if "RUN_END_SEEN" in st: sync(base); log("RUN_END"); break
         dead = 0 if "RUNNING" in st else dead + 1
         log("tick", gpu, st.replace("\n", " ").strip())
         if dead >= 2: sync(base); log("RUN_DEAD: stopping"); break
-        if gpu == "T4": base = upgrade(base, pt)
 try: main()
 except BaseException as e: log("CTL_CRASH", repr(e)[:300]); raise
 finally:
-    for s in (cur, cand): stop(s)  # never leave a runtime billing unwatched
+    stop(cur)  # never leave a runtime billing unwatched
