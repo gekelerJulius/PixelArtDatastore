@@ -104,7 +104,8 @@ Caveats:
 
 ## What this means
 
-Version 1, the budget, takes most of the gain; on these reads a learned dependence head would add at most about 4
+Version 1, the budget, takes most of the gain (withdrawn: counted per row, it does not; see the re-run at the end); on
+these reads a learned dependence head would add at most about 4
 nats an image, and is not worth building. Parallel-commit error is small even for s32p2, 3% of the pixel CE. eb32 at
 128 passes, against s128p2, reads whether allocating by entropy pays on the bench as well: not as first run (below).
 
@@ -251,3 +252,41 @@ remaining two thirds.
 
 Adding remask 2 to s128p4 moves nothing past ±.017 on own, and the combination loses mrr to rm2. Once the image
 can take back its early commits, committing fewer of them early buys nothing more, so rm2's ps 2 stays the leader.
+
+**Remasking more trades the caption match for fewer lone pixels.** rm4 (remask 4 on s128p2, 3,244 s) read top5
+.500, mrr .404, own .819, lone .0130, DINO FD32 33.2 against rm2's 32.2:
+
+| rm4 minus | top5 | mrr | own | lone |
+|---|---|---|---|---|
+| rm2 | −.06 [−.19, +.06] | −.038 [−.097, +.015] | −.007 [−.018, +.003] | −.0055 [−.0086, −.0029] |
+| s128p2 | +.03 [−.13, +.19] | +.058 [−.020, +.131] | +.007 [−.007, +.019] | −.014 [−.026, −.004] |
+| rm2p4 | .00 [−.16, +.16] | +.063 [−.023, +.160] | +.003 [−.009, +.014] | −.004 [−.022, +.007] |
+
+A second pair of redraws takes a further 30% of the lone pixels away, and gives nothing back on own (within
+±.018) or the caption match. rm2 stays the leader. rm4 is the setting to reach for if lone pixels become the gap.
+
+## The per-row re-run of the dependence probe
+
+`one3_eb_dep.py`, counting per row, on the same 32 rows (2970 train-min). It replaces the pixel-weighted table
+above:
+
+| rule | dependence, nats an image | passes (per row) | realised share of the bound | adjacent / within 2 / further |
+|---|---|---|---|---|
+| s32p2 | 73.9 | 32 (reads 62) | .021 | .34 / .19 / .47 |
+| s128p2 | 14.1 | 128 (reads 624) | .004 | .48 / .12 / .39 |
+| eb32 | 30.3 | 141 | .037 | .39 / .17 / .44 |
+| eb8 | 25.8 | 582 | .017 | .34 / .12 / .53 |
+| eb8, warm-up .01 | 10.3 | 595 | .014 | .32 / .30 / .38 |
+
+The fixed rules' pass counts come from the grid of shares and read high, so their true counts are given.
+
+- **The budget does not commit with less dependence than the slow start.** At about the same passes, eb32 carries
+  twice s128p2's dependence (30.3 against 14.1 nats). The "tenth of the dependence" above compared eb8 at 580 passes
+  with s32p2 at 32, and the pooled count hid the passes. Spending passes where the image is thin, as ps 2 does,
+  beats spending them by entropy. That is the bench's result for eb32 and eb32t, and it is now a mechanism.
+- **A dependence head is still not worth building.** At 128 passes, s128p2 leaves 14.1 nats an image, 0.0009 nats a
+  pixel, or 0.5% of the held pixel CE (.167). Half of it is between adjacent pixels. A learned head could aim at
+  the other half, about 7 nats an image.
+- **The warm-up's dependence is in the first steps.** eb8 with a .01 warm-up cuts eb8's dependence by 60% (25.8 to
+  10.3), because the first share's per-pixel dependence halves (.0143 to .0073). The early commits hold most of the
+  dependence, as before.

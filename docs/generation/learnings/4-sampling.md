@@ -102,19 +102,18 @@
   moving the map halfway to uniform read worse (43.0 at 32 steps, 39.5 at 128). More steps help with the map off
   as much as with it on. A's carried map paid (rule 48) after far longer training; re-read as the run trains.
   [41](../palette-index/coarse-to-fine/8-any-vs-raster/41-captions-and-the-carried-map.md)
-- **94. An entropy budget paced to the pass cap commits with a tenth of the dependence, but loses on the bench to a
-  fixed slow start; what parallel commits still share is too small for a head.** On one3_pyr13's teacher-forced
-  contexts, an 8-nat budget committed with a tenth of the dependence of the 32-step u² schedule (7.7 nats an image
-  against 73.7), at more passes. Real dependence is 1.5% to 2% of the summed-entropy bound. What is left is 0.3% of
-  the pixel CE, and a no-adjacency pick took only 9% of it, so a learned dependence head has at most about 4 nats an
-  image to win. A fixed budget at a cap dumps the rest on its last pass (lone pixels .14 against .01 to .04): give
-  each step the hidden entropy over the steps left, or eb, whichever is more. A budget's passes vary by row: count
-  them per row, never from a pooled step size. Compare commit rules at the same temperature for the same share
-  committed: a slide keyed to the bare share ran eb32 hotter than s128p2 (.80 against .73 on average), and it lost
-  there with four times the lone pixels. Matched, it halved them, but still lost to s128p2 on own (−.023 [−.042,
-  −.005]) and lone (+.032 [+.021, +.047]): a tenth of the dependence did not carry to the bench, and a fixed slow
-  start (ps 4) stays best.
-  [43](../palette-index/coarse-to-fine/8-any-vs-raster/43-the-pixel-commit-rule.md)
+- **94. Spend a masked draw's passes where its context is thin, not by entropy; what parallel commits still share is
+  too small for a head.** On one3_pyr13's teacher-forced contexts (32 rows, counted per row), an entropy budget paced
+  to about 128 passes (eb32, 141) committed with twice the cross-half dependence of the fixed slow start at 128
+  (s128p2): 30.3 nats an image against 14.1. s128p2's 14.1 is 0.5% of the pixel CE, half of it between adjacent
+  pixels, so a learned dependence head has about 7 nats an image to win. Real dependence is under 4% of the
+  summed-entropy bound, so a budget sized as an error bound is far stricter than needed. Most of the dependence is in
+  the first commits: a short warm-up cut eb8's by 60%. A fixed budget at a cap dumps the rest on its last pass (lone
+  pixels .14 against .01 to .04). A budget's passes vary by row: count them per row, never from a pooled step size,
+  which first read the budget as a tenth of the dependence. Compare commit rules at the same temperature for the
+  same share committed: a slide keyed to the bare share ran eb32 hotter than s128p2 (.80 against .73), and it lost
+  with four times the lone pixels. Matched, it still lost to s128p2 on own (−.023 [−.042, −.005]) and lone (+.032
+  [+.021, +.047]). [43](../palette-index/coarse-to-fine/8-any-vs-raster/43-the-pixel-commit-rule.md)
 - **95. A masked model's own draw compounds its doubt over the first half, and keeps pixels it later rejects.** On
   one3_pyr13 (2970 train-min, real plan and palette given, s32p2), the pixel model's summed entropy on its own partial
   images was 1.7 times that on the real image's (+3,218 nats an image [+817, +6,084]). Per row the ratio grew from
@@ -128,4 +127,6 @@
   It cut the finished draws' rescored CE over H from 1.09 to 1.05 (log −.041 [−.056, −.026]), about a third of the way
   to real's .97. Adding the slow start on top (remask 2 on s128p4) moved own by no more than ±.017 and lost mrr to
   remask 2 alone (−.102 [−.205, −.009]): once early commits can be taken back, committing fewer of them early buys
-  nothing more. [43](../palette-index/coarse-to-fine/8-any-vs-raster/43-the-pixel-commit-rule.md)
+  nothing more. Remasking four times instead of two took a further 30% of the lone pixels (−.0055 [−.0086, −.0029])
+  and gave nothing on own (−.007 [−.018, +.003]).
+  [43](../palette-index/coarse-to-fine/8-any-vs-raster/43-the-pixel-commit-rule.md)

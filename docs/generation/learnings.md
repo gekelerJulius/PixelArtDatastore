@@ -101,7 +101,7 @@ spots) → 47.
 - **83.** Don't cool a code group whose empty class is its biggest: an unsure cell turns empty.
 - **87.** Don't revise a many-class group by a fixed probability cut: the one empty class absorbs the redraws.
 - **92.** Read a carried self-conditioning map against carry off at equal steps: here it cost at every count.
-- **94.** An entropy budget commits with a tenth of the dependence but loses on the bench to a fixed slow start.
+- **94.** Spend a masked draw's passes where its context is thin, not by entropy; a dependence head has little to win.
 - **95.** A masked model's own draw compounds its doubt over the first half and keeps pixels it later rejects.
 
 ## [Critics and rewards](learnings/5-critics.md)

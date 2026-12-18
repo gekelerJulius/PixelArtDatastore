@@ -250,7 +250,7 @@ def caption(a):
             im.save(b, "PNG")
             return "data:image/png;base64," + base64.b64encode(b.getvalue()).decode()
         llm = LLM(model, dtype="half", max_model_len=2048, limit_mm_per_prompt={"image": 1}, seed=0,
-                  gpu_memory_utilization=0.88, max_num_seqs=64)
+                  gpu_memory_utilization=0.88, max_num_seqs=a.seqs)
         conv = [[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url(im)}},
                                               {"type": "text", "text": prompt(m, tags)}]}] for m, im in zip(meta, imgs)]
         sp = SamplingParams(temperature=0, max_tokens=MAX_NEW)
@@ -266,6 +266,8 @@ def caption(a):
              cut=round(float(cut), 3), px=imgs[0].size[0])
     if a.engine == "hf" and not model.startswith("<"):
         r["prep_share"] = round(hf_chat.prep / (hf_chat.prep + hf_chat.gen), 3)
+    elif a.engine == "vllm" and not model.startswith("<"):
+        r["seqs"] = a.seqs
     rf = d / f"rates{sfx}.json"
     rates = json.load(open(rf)) if rf.exists() else {}
     rates[arm] = r
@@ -426,6 +428,8 @@ if __name__ == "__main__":
     p.add_argument("--first", type=int, default=0)
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--engine", choices=["vllm", "hf"], default="vllm")
+    # vLLM's cap on sequences in flight; 64 fills a T4-sized card, a larger card's KV cache holds more
+    p.add_argument("--seqs", type=int, default=64)
     p.add_argument("--px", type=int, default=0, help="redraw to this long side (0: as prep saved it, MIN_PX)")
     a = p.parse_args()
     globals()[a.cmd](a)
