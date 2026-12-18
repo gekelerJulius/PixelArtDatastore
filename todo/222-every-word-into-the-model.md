@@ -46,6 +46,25 @@ share with a caption: an eval before the bench's captions land reads tags only, 
 The first cache is the bake-off's 700 q4 captions, 23 of them bench rows. The run went up on a Colab T4 at 06:48
 UTC: FH 6, an eval every 120 train-min, about 10 CU.
 
+**The first leg (2026-12-18).** Captioning job 1 (250k rows, the bench among them) merged at 08:54. That left 9.3%
+of the training rows captioned and all of the bench. Two things followed:
+- *A torch.compile crash.* The longer word lists made the dynamic graph's backward fail a stride check (09:05), and
+  the retry ran eager. Fix: the encoder pads a batch to a 32-token bucket, the net compiles static, and `--fit`
+  measures the longest caption.
+- *The eval read sentences the run had not trained on.* At 3720 train-min, against the parent's 3600:
+  - captioned DINO FD32 34.3 (27.4), CLIP 12.9 (10.0);
+  - follow top5 0.027, at chance, while the reals' own captions read 0.859.
+
+  `probes/palette/words_cond.py` measured it at step 211224 (raw weights, 64 bench rows, paired by row; CIs 95%),
+  after 800 steps on tags alone:
+  - tags against no words: front1 −1.25 [−1.56, −0.92], plan1 −0.82 [−1.69, −0.12];
+  - the sentence alone against tags: front1 +1.62 [+1.20, +2.02], plan1 +2.77 [+1.59, +3.53]. That is worse than no
+    words at all (plan +0.23 [+0.11, +0.37]).
+
+  The path works, and a sentence it has not trained on misleads the plan. So run2 forks run's last.pt (step 211916,
+  10:31) with `train.cap_share` 0.5: half of each draw, and of the taste tilt's, from the captioned rows. Its first
+  eval is at 3840.
+
 Planned with the owner on 2026-12-16, after the weakness review. The owner prefers the correct, principled fix over
 a cheap one that turns into patchwork. Start once one3_pyr13's decay tail has ended, and fork from its last
 checkpoint.
