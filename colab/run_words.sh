@@ -33,9 +33,12 @@ P=$O/lr_x04_taste/last.pt
 H0=$($PY -c "import torch; print(torch.load('$W/grown.pt', map_location='cpu', weights_only=False)['t'] / 3600)")
 HN=$($PY -c "print($H0 + $FH)"); DEC=$($PY -c "print(0.25 * $FH / ($H0 + $FH))")
 ph "words fork: $FH train-h from ${H0} h at lr $LR, decay $DEC"
+# run2, from 2026-12-18 10:40: train.cap_share 0.5 (half of each draw from the captioned rows), a recipe change, so a
+# fork of the first leg's last.pt (run, cap_share 0 from the grown fork); a reclaimed VM resumes run2's own last.pt
+INIT=$W/run/last.pt; [ -f $INIT ] || INIT=$W/grown.pt
 C=--compile
 for k in 1 2; do
-    $PY -m pad.gen.one3 $R ${X[*]} --out $W/run --init $W/grown.pt --no-fork-eval --hours $HN --fit $C \
+    $PY -m pad.gen.one3 $R ${X[*]} --out $W/run2 --init $INIT --no-fork-eval --hours $HN --fit $C \
         --set train.lr=$LR --set train.decay=$DEC --draw "$DRAW" --eval-every $EVERY >> $B/main.log 2>&1
     rc=$?; ph "main rc=$rc ($C)"
     [ $rc = 0 ] && break

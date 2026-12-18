@@ -1,6 +1,6 @@
 """The words path (todo 222 B): pad.gen.words' strip, composer and caption cache; one3.Net with arch.words reads as
-its parent's no-caption path at the fork and trains its new tensors; Data draws only captioned rows, at the pool's
-share of windows; the real encoder gives zero rows for padding and for no text, its length padded to a bucket the net reads
+its parent's no-caption path at the fork and trains its new tensors; Data draws every row at the pool's share of windows,
+the captioned ones at cap_share; the real encoder gives zero rows for padding and for no text, its length padded to a bucket the net reads
 the same."""
 import dataclasses as dc
 import importlib.util
@@ -188,6 +188,16 @@ def test_data_trains_whole_and_encoded_rows_with_or_without_a_caption(tmp_path, 
     os.utime(tmp_path / "caps.npz", (D.caps.mtime + 5, D.caps.mtime + 5))
     assert D.caps.reload() and not D.caps.reload() and D.caps.has(D.pool).tolist() == [1, 1, 0, 1, 1, 0]
     assert D.caption_text(np.array([1]), np.random.default_rng(1))[0].startswith("A rock.")
+    D.hi = np.array([0, 2, 3, 5])  # the taste tilt's rows
+    D.lean(0.5)  # Train.cap_share: half of each draw from the captioned rows, the mix of windows kept
+    assert [c.tolist() for c in D.cap_k] == [[0, 1], [3, 4]] and D.cap_hi.tolist() == [0, 3]
+    r = D.draw(np.random.default_rng(0), 20000)
+    assert abs(np.isin(r, [3, 4, 5]).mean() - 8 / 11) < 0.02
+    assert abs(np.isin(r, [0, 1, 3, 4]).mean() - (0.5 + 0.5 * 2 / 3)) < 0.02  # two of each kind's three captioned
+    t = D.tilted(np.random.default_rng(1), 20000)
+    assert set(t.tolist()) == {0, 2, 3, 5} and abs(np.isin(t, [0, 3]).mean() - 0.75) < 0.02
+    D.lean(0.0)  # off: every row alike, as before the share existed
+    assert abs(np.isin(D.draw(np.random.default_rng(0), 20000), [0, 1, 3, 4]).mean() - 2 / 3) < 0.02
 
     class Enc:
         def __init__(s, dev):

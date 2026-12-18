@@ -48,6 +48,9 @@ crop_text = 1.0
 crop_replay = 0.0  # the pool's windows are the encoded ones (Data.words_pool): nothing to replay
 text = "text2"
 words = "caps.npz"  # the caption cache (probes/palette/v3_captions.py), which grows under the run
+cap_share = 0.5     # half of each draw (and of the taste tilt's) from the captioned rows: the eval reads a sentence on
+                    # every bench row, and at the cache's 9% of the training rows the 3720 eval's draws followed their
+                    # caption at chance (top5 0.027); from run2 on (forked from run's last.pt, 2026-12-18)
 pw = [1.0, 0.3, 1.5, 1.0, 0.5]
 self_cond = 0.5    # A's recipe: half the steps read a gradient-free first pass's maps (rule 48)
 decay = 0.25       # the last 90 of 360 train-min: LR linearly to 0 (g1d's anneal: DINO 27.9 -> 24.9, CLIP 8.2 -> 6.7)

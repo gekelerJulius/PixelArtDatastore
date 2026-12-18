@@ -44,6 +44,7 @@ tmix = 0.0
 taste_tilt = 0.0   # the quality anneal: a share of each batch from rows whose own image scores >= taste_cut (Data.tilt)
 taste_cut = 0.0
 words = ""         # the caption cache for arch.words (one3_words); "" the pooled vector
+cap_share = 0.0    # with words: the share of each draw from the captioned rows (one3_words); 0 every row alike
 [train.arch]
 d = 512
 depth = 12

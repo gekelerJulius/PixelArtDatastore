@@ -404,7 +404,8 @@ class Data:
                 s.tx["vecs"] = np.load(f"{root}/{text}_vecs.npy", mmap_mode="r")
         s.pw = np.asarray(pw or (1.0,) * len(KEEP), np.float32)  # a kept part's weight in the sum (Train.pw)
         s.pool, s.held, s.dev = np.flatnonzero(~held & keep), np.flatnonzero(held & keep), dev
-        s.caps = s.enc = s.nW = None
+        s.caps = s.enc = s.nW = s.hi = s.cap_hi = None
+        s.cap_share, s.cap_k = 0.0, (np.zeros(0, np.int64),) * 2
         if words:  # every row its own caption, as words (pad.gen.words), each visit's text composed of its parts
             from pad.gen.words import Captions
             s.caps, s.kind = Captions(f"{root}/{words}"), np.load(f"{root}/kind.npy").astype(bool)
@@ -496,8 +497,19 @@ class Data:
         if s.caps is None:
             return rng.choice(s.pool, n)
         w = rng.random(n) < s.win_share
-        h, k = s.pool_k
-        return np.where(w, k[rng.integers(len(k), size=n)], h[rng.integers(len(h), size=n)])
+        (h, k), (ch, ck) = s.pool_k, s.cap_k
+        return np.where(w, _pick(rng, k, ck, s.cap_share, n), _pick(rng, h, ch, s.cap_share, n))
+
+    def tilted(s, rng, n):
+        """-> N rows for the taste tilt (Train.taste_tilt), CAP_SHARE of them captioned as draw()'s"""
+        return _pick(rng, s.hi, s.cap_hi, s.cap_share, n)
+
+    def lean(s, share):
+        """at each (re)load of the caption cache: the captioned rows of each kind and of the taste tilt, which draw()
+        and tilted() take SHARE of their rows from (Train.cap_share)"""
+        s.cap_share = share
+        s.cap_k = tuple(r[s.caps.has(r)] for r in s.pool_k)
+        s.cap_hi = None if s.hi is None else s.hi[s.caps.has(s.hi)]
 
     def _nouns(s):
         from pad import nouns
@@ -886,10 +898,23 @@ class Train:
     texp: float = 0.0         # hide's TEXP: t from the density exp(texp t), not U^(1/rp); 23 puts 90% at t >= 0.9
     tmix: float = 0.0         # hide's TMIX: that share of texp's rows uniform on [0, 1] (mid-draw, near-complete)
     words: str = ""           # with arch.words: the caption cache under data (probes/palette/v3_captions.py's caps.npz);
-                              # every row conditions on its own caption's words, only captioned rows train
+                              # every row conditions on its own caption's words; a row without one, on its tags
+    cap_share: float = 0.0    # with words: the share of draw()'s rows (and the taste tilt's) taken from the captioned
+                              # ones, the mix of windows and whole images kept; 0 every row alike. The captioner runs
+                              # for days and the eval reads a sentence on every bench row, while the cache held 9% of
+                              # the training rows (2026-12-18): at 0, the run trains on few of the sentences it is
+                              # judged on (owner 2026-12-18)
     taste_tilt: float = 0.0   # the share of a micro-batch's rows swapped for rows whose own image scores taste >=
     taste_cut: float = 0.0    # taste_cut (Data.tilt): the quality anneal in the decay tail (owner 2026-12-16: 3.5);
                               # both 0 off, so a checkpoint from before them resumes
+
+
+def _pick(rng, every, some, share, n):
+    """-> N rows of EVERY, SHARE of them (on average) from SOME, a subset of it: all from EVERY while SOME is empty"""
+    if some is None or not len(some) or not share:
+        return every[rng.integers(len(every), size=n)]
+    return np.where(rng.random(n) < share, some[rng.integers(len(some), size=n)],
+                    every[rng.integers(len(every), size=n)])
 
 
 def bench(D, n=256):
@@ -1121,6 +1146,10 @@ def main():
         D.hi = D.tilt(r.taste_cut)
         print(f"taste tilt: {len(D.hi)} training rows at own taste >= {r.taste_cut}, {r.taste_tilt:.0%} of each batch",
               flush=True)
+    if D.caps is not None:
+        D.lean(r.cap_share)
+        print(f"captioned rows: {r.cap_share:.0%} of the draws from the {len(D.cap_k[0]) + len(D.cap_k[1])} "
+              f"captioned ones" + ("" if D.cap_hi is None else f" ({len(D.cap_hi)} of the taste tilt's)"), flush=True)
     net = Net(r.arch).to(dev)
     net.grad_ckpt = args.grad_ckpt
     ema = torch.optim.swa_utils.AveragedModel(net, multi_avg_fn=torch.optim.swa_utils.get_ema_multi_avg_fn(r.ema))
@@ -1160,7 +1189,7 @@ def main():
             sw = D.win[rows] & (rng.random(n) < r.crop_replay)
             rows = np.where(sw, D.cbuf[rng.integers(D.nc, size=n)], rows)
         if r.taste_tilt:  # after the replay, so a tilted window stays the encoded one its score was read from
-            rows = np.where(rng.random(n) < r.taste_tilt, D.hi[rng.integers(len(D.hi), size=n)], rows)
+            rows = np.where(rng.random(n) < r.taste_tilt, D.tilted(rng, n), rows)
         m, pal, sig, taste, geo, plan = D.batch(rows, rng)
         if D.caps is not None:  # every row its own caption's words: the image vector is only a read-back (rule 15)
             sig = D.caption_words(rows, rng)
@@ -1228,6 +1257,7 @@ def main():
         if D.caps is not None and time.time() > recheck[0]:  # each merge of new captions is swapped in under the run
             recheck[0] = time.time() + 120
             if D.caps.reload() and i:
+                D.lean(r.cap_share)
                 print(f"captions at step {i}: {len(D.caps)} rows, {D.caps.has(D.pool).mean():.3f} of the training "
                       f"rows and {D.caps.has(rows).mean():.3f} of the bench", flush=True)
         while True:
