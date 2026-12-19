@@ -139,8 +139,8 @@ colour 113 to 134 RGB from the real one. The sentence's gain, front state (every
 - **The headroom is large.** 98% of bench sentences name a colour. The nearest named one (a 45-word lexicon) sits 101
   RGB from slot 0, against 137 for the training mean and 128 for the net; on 4,000 training rows 84 against 148. A
   ridge from the mean Qwen3 state reads 126: the net matches a linear read, a sixth of the named colours' headroom.
-- **Why slowly** (unmeasured): slot 0 is 3 of the palette's 192 averaged tokens, ~0.5% of a phase A row's loss
-  (each plan level has its own mean), and a 256-way channel token shares nothing between neighbouring values.
+- **Why slowly:** under the recipe's masks slot 0 takes 1.7% of the palette term by token, 44% by pixel (`--share`,
+  256 rows). So run3 trains with `train.pal_area` 0.5 (owner): half the term by pixel, slot 0 at ~23%.
 
 Planned with the owner on 2026-12-16, after the weakness review. The owner prefers the correct, principled fix over
 a cheap one that turns into patchwork. Start once one3_pyr13's decay tail has ended, and fork from its last

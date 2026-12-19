@@ -5,6 +5,7 @@ import dataclasses
 import numpy as np
 import pytest
 import torch
+import torch.nn.functional as F
 
 from pad.gen import one3 as O
 
@@ -161,6 +162,17 @@ def test_plan_pyramid_trains_and_draws():
     l1 = torch.nan_to_num(O.loss(net, m, pal, x, px, sig, taste, geo, True, plan, qx, use)[3]).mean()
     assert torch.allclose(lw, lo + 2 * l1 / 3)  # LVW: the 1 x 1 level weighted 3, the parts as before
     assert all(torch.allclose(u, v, equal_nan=True) for u, v in zip(pw, parts))
+    la, pr = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use, pal_area=0.5)
+    _, cl, _ = net(x, px, sig, taste, geo, qx)
+    cc = F.cross_entropy(cl.permute(0, 3, 1, 2), pal, reduction="none")
+    hc = (px == O.CMASK) & use[1][:, None, None]
+    px_on = torch.stack([(m == k).flatten(1).sum(1) for k in range(O.K)], 1).float()  # each slot's pixels
+    w = px_on[..., None] * hc
+    by_px = ((cc * w).sum((1, 2)) / w.sum((1, 2)).clamp(min=1e-6)).mean()
+    by_tok = ((cc * hc).sum((1, 2)) / hc.sum((1, 2)).clamp(min=1)).mean()
+    assert torch.allclose(la, lo + 0.5 * (by_px - by_tok), atol=1e-5)  # PAL_AREA: half the palette term by pixel
+    assert all(torch.allclose(u, v, equal_nan=True) for u, v in zip(pr, parts))  # the parts by token, as before
+    assert not torch.allclose(by_px, by_tok)
     lo.backward()
     assert len(parts) == 6 and torch.isfinite(parts[2]) and all(p.isnan() or p > 0 for p in parts[3:])
     rows = O.loss(net, m, pal, x, px, sig, taste, geo, True, plan, qx, use)

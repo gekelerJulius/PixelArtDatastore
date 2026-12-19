@@ -30,8 +30,8 @@ nvidia-smi --query-gpu=timestamp,utilization.gpu,power.draw,memory.used,clocks.s
 P=$O/lr_x04_taste/last.pt
 [ -f $W/grown.pt ] || { $PY probes/palette/one3_grow.py $P $B/wgrown.pt --old pad/gen/recipes/one3_pyr13.toml \
     --recipe $R ${X[*]} >> $L 2>&1 && cp $B/wgrown.pt $W/grown.pt; } || { ph "grow failed"; exit 1; }
-# 2. the leg: run3, from 2026-12-18 20:50, forks run2's best.pt (its 3960 eval, the last and best) with the
-# recipe unchanged, on the merge of captioning jobs 0-2 (77% of the windows; owner: "77% is good"), job 3's merge
+# 2. the leg: run3 forks run2's best.pt (its 3960 eval, the last and best), the recipe now with train.pal_area 0.5
+# (half the palette's term by each slot's pixels: the palette read the sentence slowly, todo 222), on the merge of captioning jobs 0-2 (77% of the windows; owner: "77% is good"), job 3's merge
 # swapped in under it by PAD_KEEP. A reclaimed VM resumes run3's own last.pt (--init only forks when OUT has none)
 INIT=$W/run2/best.pt
 # train time goes on from the init's (H0), so --hours is H0 + FH and the decay share is FH's last quarter

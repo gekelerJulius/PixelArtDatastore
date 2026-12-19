@@ -24,6 +24,7 @@ phase_a = 0.0      # no phases
 pal_joint = 0.0
 front = 0.0        # rows in the draw's first state (one3_pyr3)
 lvw = []
+pal_area = 0.0     # the palette by token alone (pal_area: by pixel, one3_words)
 head_lr = 0.0
 contrast = 0.0     # the contrastive caption term (one3_pyr7c)
 contrast_m = 0.0

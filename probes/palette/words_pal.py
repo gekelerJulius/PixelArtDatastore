@@ -23,7 +23,7 @@ the training mean and against the net's expected colour on the bench rows (front
 the ridge's prediction are both a point fit to squared error, so their RGB distances compare.
 
     env -u PYTHONPATH .venv/bin/python probes/palette/words_pal.py CKPT [--weights ema|net] [--first 64] \
-        [--set 'train.data="..."'] [--ceiling 4000] --out OUT.json
+        [--set 'train.data="..."'] [--ceiling 4000] [--share] --out OUT.json
 """
 import argparse
 import json
@@ -141,6 +141,27 @@ def ceiling(D, enc, bench_rows, n, B=64):
     return res
 
 
+def share(D, rows, rw, n=8):
+    """-> {by_token, by_pixel: [slot 0's, slots 0-3's] share of the palette term's weight}: the recipe's hide() on
+    ROWS (N seeds), each row's hidden channel tokens weighted as loss() weights them (by token: 1 / hidden; by pixel:
+    the slot's pixels / the hidden tokens' pixels), the shares averaged over the rows the term reads"""
+    m, pal, *_, plan = D.batch(rows, np.random.default_rng(0), flip=False)
+    a = rw.arch
+    px_on = torch.stack([(m == k).flatten(1).sum(1) for k in range(O.K)], 1).float()
+    tok, pix = [], []
+    for sd in range(n):
+        torch.manual_seed(sd)
+        _, px, _, use = O.hide(m, pal, np.random.default_rng(sd), rw.rp, rw.pe, plan, rw.pp, a.pk, a.pyr, a.pyr_w,
+                               a.pal_w, rw.phase_a, rw.pal_joint, rw.front, rw.sparse, rw.sparse_t, rw.texp, rw.tmix)
+        hc = ((px == O.CMASK) & use[1][:, None, None]).float()
+        w = px_on[..., None] * hc
+        ok = w.sum((1, 2)) > 0
+        for out, v in ((tok, hc), (pix, w)):
+            per = v.sum(2) / v.sum((1, 2)).clamp(min=1e-6)[:, None]  # (b, K) each slot's share of the row's term
+            out.append(torch.stack([per[:, 0], per[:, :4].sum(1)], 1)[ok])
+    return {"by_token": torch.cat(tok).mean(0).tolist(), "by_pixel": torch.cat(pix).mean(0).tolist()}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("ckpt")
@@ -150,6 +171,8 @@ def main():
     ap.add_argument("--set", action="append", default=[])
     ap.add_argument("--first", type=int, default=64)
     ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--share", action="store_true", help="only slot 0's share of the palette term, by token and by "
+                    "pixel, under the recipe's hide(): no net")
     ap.add_argument("--ceiling", type=int, default=0, help="captioned training rows for the ridge ceiling; 0 skips it")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
@@ -160,6 +183,11 @@ def main():
         D.crops()
     rows = O.bench(D)[:a.first]
     rows = rows[D.caps.has(rows)]
+    if a.share:
+        v = share(D, rows, rw)
+        print("share (slot 0, slots 0-3): " + json.dumps(v), flush=True)
+        json.dump(v, open(a.out, "w"), indent=1)
+        return
     T = texts(D, rows)
     from pad.gen.words import Encoder
     enc = Encoder("cpu")

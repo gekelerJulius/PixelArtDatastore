@@ -331,14 +331,19 @@ def pyramid(plan, cen, lvls, pk):
 
 
 def loss(net, m, pal, x, palx, sig, taste, geo, per=False, plan=None, planx=None, use=None, lvw=(), neg=None,
-         sc=None):
+         sc=None, pal_area=0.0):
     """each group's mean CE over its hidden tokens, the groups weighted alike; a pyramid's levels are one group (their
     mean), each level's CE after the three for the log. The parts (and PER's rows) read only rows with a group's
     token hidden (NaN else): a row with none adds no gradient, and averaging its 0 in would read a rarely hidden
     level as learned. USE (hide's): the rows each group's loss reads. NEG, (rows, their negative captions, weight,
     margin): those rows' plan CE again under another row's caption, and weight * relu(margin - (CE under it - CE under
     their own)) added: the caption must explain its own image better than another's (todo/219), on the plan states
-    where the caption is all the model has; the mean gap goes last in the parts. SC: soft() maps for the net"""
+    where the caption is all the model has; the mean gap goes last in the parts. SC: soft() maps for the net.
+    PAL_AREA (the training loss only): that share of the palette's term weights each hidden channel token by the
+    pixels on its slot, the rest by token as before. By token, slot 0 (the commonest colour, often half the image) is
+    3 of 192 tokens, ~0.5% of a phase A row's loss, so the dominant colour a caption names trains slowly
+    (words_pal.py, todo 222); by pixel the term is the colour error the image shows. The token share keeps the
+    unused slots' NONE (the colour count) and the small slots trained"""
     lg, cl, pl = net(x, palx, sig, taste, geo, planx, sc) if sc is not None else net(x, palx, sig, taste, geo, planx)
     up, uc, uq = (u[:, None, None] for u in use) if use is not None else (True, True, True)
     lg = lg.masked_fill(~allowed(pal)[:, None, None], -1e4)
@@ -360,6 +365,13 @@ def loss(net, m, pal, x, palx, sig, taste, geo, per=False, plan=None, planx=None
     if per:
         return rows
     tot = sum(v.mean() for v, _ in gs[:3])
+    if pal_area:  # only the training loss, as LVW: the parts and held() read the palette by token
+        b = len(m)
+        n = torch.zeros(b, K + 2, device=m.device).scatter_add_(1, m.flatten(1).clamp(max=K + 1),
+                                                               torch.ones(b, m[0].numel(), device=m.device))
+        w = n[:, :K, None] * hc  # a hidden channel token, by the pixels its slot colours
+        pa = (cc * w).sum((1, 2)) / w.sum((1, 2)).clamp(min=1e-6)  # 0 where no used slot is hidden, as mean() reads
+        tot = tot + pal_area * (pa.mean() - gs[1][0].mean())
     if lvw and lvs:  # only the training loss: the parts and held() stay comparable across runs
         tot = tot + sum((w - 1) * v.mean() for w, (v, _) in zip(lvw, lvs)) / len(lvs)
     if neg is not None:
@@ -880,6 +892,8 @@ class Train:
     pal_joint: float = 0.0    # with arch.pyr_w: the share of rows whose palette is drawn with the pixels (Draw.pjoint)
     front: float = 0.0        # with arch.pyr_w: the share of rows in the draw's first state, everything hidden (hide)
     lvw: tuple = ()           # with arch.pyr: the plan levels' loss weights, coarsest first (loss); () all 1
+    pal_area: float = 0.0     # the share of the palette's training term weighted by each slot's pixels (loss); 0 by
+                              # token alone, as before
     head_lr: float = 0.0      # with arch.pyr: an LR multiplier on the coarse levels' heads; 0 off (one3_front_feat.py)
     contrast: float = 0.0     # with arch.pk: the contrastive term's weight on phase A caption rows (loss NEG); 0 off
     contrast_m: float = 0.0   # its margin, nats of plan CE: a caption more than this ahead of another's adds nothing
@@ -1225,7 +1239,7 @@ def main():
                 with torch.no_grad():
                     sc = soft(*fwd(x, palx, sig, taste, geo, planx), x, palx, planx, allowed(pal))
             lo, parts = loss(fwd, m, pal, x, palx, sig, taste, geo, plan=plan, planx=planx, use=use, lvw=r.lvw,
-                             neg=neg, sc=sc)
+                             neg=neg, sc=sc, pal_area=r.pal_area)
         scaler.scale(lo / B["acc"]).backward()
         if r.contrast and neg is None:  # the gap's slot kept, so the parts stack
             parts = (*parts, torch.full((), float("nan"), device=dev))

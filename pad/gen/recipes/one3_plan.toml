@@ -24,6 +24,7 @@ pp = 2.0           # the plan hides t^2: after the palette, before the pixels
 plan_drop = 0.1    # the whole plan hidden: draws without one, and plan guidance
 front = 0.0        # rows in the draw's first state (one3_pyr3)
 lvw = []
+pal_area = 0.0     # the palette by token alone (pal_area: by pixel, one3_words)
 head_lr = 0.0
 contrast = 0.0     # the contrastive caption term (one3_pyr7c)
 contrast_m = 0.0

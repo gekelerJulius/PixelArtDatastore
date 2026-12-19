@@ -74,6 +74,7 @@ pal_joint = 0.25   # rows on the joint path: the palette hidden through phase A 
 front = 0.25       # rows in the draw's first state, everything hidden: the 1 x 1 code was hidden in ~5% of rows and
                    # read 6.18 nats given the image vector, worse than its 50 nearest references' 5.69 (rule 84: rows)
 lvw = [4.0, 2.0, 1.0, 1.0, 1.0]  # 1, 2, 4, 8 a side and the 16 x 16 plan: the training loss only
+pal_area = 0.0     # the palette by token alone (pal_area: by pixel, one3_words)
 head_lr = 5.0      # the 1, 2, 4, 8 a side heads (not the 16 x 16 plan head): 1.5e-3
 contrast = 0.0     # the contrastive caption term (one3_pyr7c)
 contrast_m = 0.0
