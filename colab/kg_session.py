@@ -4,12 +4,18 @@ last.pt every EV_MIN train-min (--eval-only, the same draws and suite) and reads
 trainer never stops for the ~30 min a cfg 2 eval costs a T4 (a fifth of a Colab session at one every 120 train-min).
 At SESSION_H it asks the trainer to stop (OUT/stop: a save, no eval), lets a running eval finish, and leaves the run
 folder and the logs in /kaggle/working, which kg_ctl.py fetches and syncs to HF; the next session resumes last.pt.
-Its input dataset (kg_ctl.py) holds session.env, code.tgz, stage.sh, the run script, urls.txt and small.tar."""
+Its input dataset (kg_ctl.py) holds session.env, code.tgz, stage.sh, the run script, urls.txt and small.tar.
+The contrastive terms' kill-gate (todo 222), with GATE_AT (train-min), GATE_BASE (the init checkpoint, under the run
+mirror's one3_pyr13_colab) and GATE_MIN ('plan:0.05,pal0:0.02'): probes/palette/one3_front_gap.py reads the init
+on GPU 1 while the trainer starts, then the first last.pt past GATE_AT, paired by row; if no state's change has its
+lower 95% bound above its bar (what training alone moves it in as long), the trainer is stopped."""
 import glob, json, os, shutil, subprocess, time
 T0 = time.time()
 IN = os.path.dirname(glob.glob("/kaggle/input/**/session.env", recursive=True)[0])
 E = dict(l.rstrip("\n").split("=", 1) for l in open(f"{IN}/session.env") if "=" in l)
 H, RS, EV = float(E["SESSION_H"]), E["RUN"], float(E.get("EV_MIN", 120)) * 60
+GATE = float(E.get("GATE_AT") or 0) * 60
+BAR = dict((k, float(v)) for k, v in (p.split(":") for p in E.get("GATE_MIN", "").split(",") if p))
 OUT = f"/content/mirror/runs/one3_pyr13_colab/{E['OUT']}"
 KO, PY = "/kaggle/working", "python"
 def log(*a): print(time.strftime("%T"), f"[{(time.time() - T0) / 60:.0f} min]", *a, flush=True)
@@ -39,12 +45,26 @@ st = open("/content/stage.log").read()
 log("stage:", st.strip().splitlines()[-3:])
 if "DONE" not in st: finish("stage failed")
 # EVERY: the run script's train-min between draw evals, past any session: GPU 1 does them
-tr = subprocess.Popen(f"cd /content && D=/content/mirror PAD_SAVE_S=900 CUDA_VISIBLE_DEVICES=0 EVERY=1000000 "
+tr = subprocess.Popen(f"cd /content && {E.get('RUN_ENV', '')} D=/content/mirror PAD_SAVE_S=900 CUDA_VISIBLE_DEVICES=0 EVERY=1000000 "
                       f"setsid /content/{RS} > /content/run.out 2>&1", shell=True)
 R, DRAW = E["RECIPE"], E["DRAW"]
 repo = "/content/PixelArtDatastore"; g1 = dict(os.environ, CUDA_VISIBLE_DEVICES="1", HF_HUB_CACHE="/content/hf",
                                                HF_HUB_OFFLINE="1", PAD_STORE="/content/store")
 nxt, job, seen = None, None, 0.0
+def front_gap(ck, out, base=""):
+    """-> {state: (change, lo, hi)} with BASE, else {}: one3_front_gap.py on GPU 1, its summary lines logged"""
+    g = sh(f"cd {repo} && {PY} probes/palette/one3_front_gap.py {ck} --recipe {R} --out {out}"
+           + (f" --base {base}" if base else "") + " 2>> /content/ev.log", 3600, g1)
+    got = {}
+    for l in g.stdout.splitlines():
+        if "mean gap" in l or l.startswith("paired"): log("gate:", l)
+        if l.startswith("paired change "):  # "paired change plan: +0.123 [+0.050, +0.190] against ..."
+            k, v = l[len("paired change "):].split(":", 1)
+            got[k] = tuple(float(x) for x in v.replace("[", " ").replace("]", " ").replace(",", " ").split()[:3])
+    return got
+gated = not (GATE and BAR and E.get("GATE_BASE"))
+if not gated:
+    front_gap(f"/content/mirror/runs/one3_pyr13_colab/{E['GATE_BASE']}", "/content/gate_base.json")
 stop_at = T0 + H * 3600
 while True:
     if job and job[0].poll() is not None:
@@ -63,6 +83,15 @@ while True:
         log("train:", last_line("/content/main.log", "train-min): loss"))
         t = float(sh(f"{PY} -c \"import torch; print(torch.load('{lp}', map_location='cpu', weights_only=False)['t'])\"")
                   .stdout.strip() or "nan")
+        if not gated and t >= GATE and os.path.exists("/content/gate_base.json"):  # GPU 1 free: gate, then evals
+            gated, snap = True, f"{OUT}/snap_gate.pt"; shutil.copy(lp, snap); os.makedirs(f"{OUT}/ev", exist_ok=True)
+            shutil.copy("/content/gate_base.json", f"{OUT}/ev/gate_base.json")
+            got = front_gap(snap, f"{OUT}/ev/gate_m{int(t // 60)}.json", "/content/gate_base.json")
+            os.remove(snap)
+            if got and not any(got[k][1] > v for k, v in BAR.items() if k in got):
+                log("GATE_FAILED: no gap widened past its bar", BAR, got, "- stopping the trainer")
+                open(f"{OUT}/stop", "w").close()
+            else: log("GATE_PASSED" if got else "GATE_UNREAD", got, BAR)
         if nxt is None: nxt = (t // EV + 1) * EV  # the first mark past the state the session came in with
         if t >= nxt:
             m = int(t // 60); snap = f"{OUT}/snap_{m}.pt"; shutil.copy(lp, snap)

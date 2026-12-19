@@ -239,8 +239,9 @@ def test_plan_pyramid_trains_and_draws():
     lo, parts = O.loss(net.train(), m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use)
     ix = use[2].nonzero()[:, 0]
     for mg, more in ((0.0, False), (100.0, True)):  # a margin no gap reaches adds the term; 0 adds none (gap > 0)
-        ln, pn = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use, neg=(ix, -sig[ix], 1.0, mg))
-        assert len(pn) == len(parts) + 1 and pn[-1].isfinite() and (ln > lo + 1) == more
+        neg = (ix, -sig[ix], [("plan", 1.0, mg, None), ("pal", 1.0, mg, None)])
+        ln, pn = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use, neg=neg)
+        assert len(pn) == len(parts) + 2 and pn[-1].isfinite() and pn[-2].isfinite() and (ln > lo + 1) == more
     ln.backward()
 
 
@@ -456,3 +457,99 @@ def test_contrast_front_reads_only_the_first_state():
     assert all(((q[f] == k + 2) | (q[f] == k + 1)).all() for q, k in zip(qx, ks))
     given = torch.stack([(q < k + 1).flatten(1).any(1) for q, k in zip(qx, ks)]).any(0)  # a code committed
     assert given[use[2] & ~f].all()
+
+
+def test_contrast_terms_each_read_their_own_rows():
+    """NEG's terms: the palette's gap is its training CE's (pal_area's mix) under the other caption minus under its own;
+    KEEP limits a term to its rows, and a term with no row adds nothing; the plan's term is as before"""
+    torch.manual_seed(0)
+    pk, pyr, W, PW = 7, (3, 5), ((0, 0.3), (0.3, 0.6), (0.6, 1.0)), (0.3, 1.0)
+    net = O.Net(O.Arch(d=32, depth=1, heads=2, w0=8, w1=16, pk=pk, pyr=pyr, pyr_w=W, pal_w=PW))
+    m, pal, sig, _, geo = _batch(8)
+    taste = torch.full((8,), 3.0)
+    plan = [torch.randint(0, 4, (8, 1, 1)), torch.randint(0, 6, (8, 2, 2)), torch.randint(0, pk + 1, (8, O.P, O.P))]
+    x, px, qx, use = O.hide(m, pal, np.random.default_rng(0), 3.0, 3.0, plan, 2.0, pk, pyr, W, PW, front=1.0)
+    assert (px == O.CMASK).all() and O.first_state(qx, [*pyr, pk]).all()
+    ix, sn = torch.arange(8), sig.roll(1, 0)
+    own = O.loss(net, m, pal, x, px, sig, taste, geo, True, plan, qx, use)
+    oth = O.loss(net, m, pal, x, px, sn, taste, geo, True, plan, qx, use)
+    lo, parts = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use, pal_area=0.0)
+    keep = torch.arange(8) < 3
+    for pa in (0.0, 0.5):
+        neg = (ix, sn, [("plan", 1.0, 0.0, None), ("pal", 1.0, 0.0, keep)])
+        _, pn = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use, neg=neg, pal_area=pa)
+        assert torch.allclose(pn[-2], (oth[2] - own[2]).nanmean(), atol=1e-5)
+        if not pa:  # by token alone the palette's gap is the parts' palette CE apart, on KEEP's rows
+            assert torch.allclose(pn[-1], (oth[1] - own[1])[keep].mean(), atol=1e-5)
+    big = 100.0  # a margin no gap reaches: each term adds weight * (margin - gap) on its rows, a row's batch share
+    lp, _ = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use, neg=(ix, sn, [("pal", 1.0, big, keep)]))
+    want = (big - (oth[1] - own[1])[keep]).sum() / 8
+    assert torch.allclose(lp - lo, want, atol=1e-4)
+    none = torch.zeros(8, dtype=torch.bool)
+    l0, p0 = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use, neg=(ix, sn, [("pal", 1.0, big, none)]))
+    assert torch.allclose(l0, lo) and p0[-1].isnan()
+    lp.backward()
+    assert net.pyrhead[0].weight.grad is not None
+
+
+def test_soft_plan_targets():
+    """soft_targets: each row a distribution, CLEAR one-hot, the true code the largest share, more of it at a smaller
+    temperature; the soft CE trains only the training loss: the parts read the hard CE"""
+    C = F.normalize(torch.randn(6, 4, generator=torch.Generator().manual_seed(0)), dim=-1)
+    for tau in (0.05, 0.5):
+        t, = O.soft_targets([C], tau)
+        assert t.shape == (7, 7) and torch.allclose(t.sum(1), torch.ones(7)) and t[6, 6] == 1 and t[:6, 6].eq(0).all()
+        assert (t[:6, :6].argmax(1) == torch.arange(6)).all()
+    assert (O.soft_targets([C], 0.05)[0].diagonal()[:6] > O.soft_targets([C], 0.5)[0].diagonal()[:6]).all()
+    torch.manual_seed(0)
+    pk, pyr, W, PW = 7, (3, 5), ((0, 0.3), (0.3, 0.6), (0.6, 1.0)), (0.3, 1.0)
+    net = O.Net(O.Arch(d=32, depth=1, heads=2, w0=8, w1=16, pk=pk, pyr=pyr, pyr_w=W, pal_w=PW))
+    m, pal, sig, _, geo = _batch(8)
+    taste = torch.full((8,), 3.0)
+    plan = [torch.randint(0, 4, (8, 1, 1)), torch.randint(0, 6, (8, 2, 2)), torch.randint(0, pk + 1, (8, O.P, O.P))]
+    x, px, qx, use = O.hide(m, pal, np.random.default_rng(0), 3.0, 3.0, plan, 2.0, pk, pyr, W, PW, 0.5)
+    cens = [F.normalize(torch.randn(k, 4), dim=-1) for k in (*pyr, pk)]
+    def grad(tau):  # the CE's gradient is p - target: an untrained net's near-uniform p reads alike under any target
+        net.zero_grad()
+        lo, parts = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use,
+                           soft=O.soft_targets(cens, tau) if tau else None)
+        lo.backward()
+        return torch.cat([h.bias.grad for h in (*net.pyrhead, net.phead)]), parts  # p - target, summed
+    (gh, ph), (gs, _), (gf, pf) = grad(0), grad(1e-4), grad(1.0)
+    assert torch.allclose(gs, gh, atol=1e-6) and not torch.allclose(gf, gh, atol=1e-4)  # one-hot in the limit
+    assert all(torch.allclose(a, b, equal_nan=True) for a, b in zip(ph, pf))  # the log reads the hard CE either way
+    lvw = [3.0, 1.0, 2.0]  # LVW weighs each level as before: pix + pal + mean over levels of w * CE
+    lw, parts = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use, lvw=lvw)
+    rows = O.loss(net, m, pal, x, px, sig, taste, geo, True, plan, qx, use)
+    z = lambda r: torch.nan_to_num(r).mean()
+    assert torch.allclose(lw, z(rows[0]) + z(rows[1]) + sum(w * z(r) for w, r in zip(lvw, rows[3:])) / 3, atol=1e-5)
+
+
+def test_negatives_pick_each_terms_first_state_rows():
+    """negatives(): no term, no NEG; with contrast_front each term's KEEP is its group's first state among the rows
+    picked (phase A caption rows at some term's first state), and the loss takes it end to end"""
+    pk, pyr, W, PW = 7, (3, 5), ((0, 0.3), (0.3, 0.6), (0.6, 1.0)), (0.3, 1.0)
+    a = O.Arch(d=32, depth=1, heads=2, w0=8, w1=16, pk=pk, pyr=pyr, pyr_w=W, pal_w=PW)
+    torch.manual_seed(0)
+    net = O.Net(a)
+    m, pal, sig, _, geo = _batch(64)
+    taste = torch.full((64,), 3.0)
+    plan = [torch.randint(0, 4, (64, 1, 1)), torch.randint(0, 6, (64, 2, 2)), torch.randint(0, pk + 1, (64, O.P, O.P))]
+    x, px, qx, use = O.hide(m, pal, np.random.default_rng(0), 3.0, 3.0, plan, 2.0, pk, pyr, W, PW, 0.6, front=0.2)
+    capr = torch.arange(64) % 5 != 0
+    R = lambda **k: type("R", (), {"arch": a, "contrast": 0.0, "contrast_m": 0.0, "contrast_pal": 0.0,
+                                   "contrast_pal_m": 0.0, "contrast_front": 0.0, **k})()
+    assert O.negatives(R(), capr, use, qx, px, sig) is None
+    ix, sn, terms = O.negatives(R(contrast=1.0, contrast_m=1.5, contrast_pal=0.5, contrast_pal_m=0.5,
+                                  contrast_front=1.0), capr, use, qx, px, sig)
+    fp, fc = O.first_state(qx, [*pyr, pk]), (px == O.CMASK).flatten(1).all(1)
+    assert torch.equal(ix, (capr & use[2] & (fp | fc)).nonzero()[:, 0]) and torch.equal(sn, sig[ix].roll(1, 0))
+    assert [t[:3] for t in terms] == [("plan", 1.0, 1.5), ("pal", 0.5, 0.5)]
+    assert torch.equal(terms[0][3], fp[ix]) and torch.equal(terms[1][3], fc[ix]) and (fc & ~fp)[ix].any()
+    ix2, _, t2 = O.negatives(R(contrast_pal=1.0), capr, use, qx, px, sig)  # not front: every phase A caption row
+    assert torch.equal(ix2, (capr & use[2]).nonzero()[:, 0]) and [t[0] for t in t2] == ["pal"] and t2[0][3] is None
+    lo, parts = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use, neg=(ix, sn, terms),
+                       pal_area=0.5, soft=O.soft_targets([F.normalize(torch.randn(k, 4), dim=-1) for k in (*pyr, pk)],
+                                                         0.02))
+    assert parts[-1].isfinite() and parts[-2].isfinite()
+    lo.backward()

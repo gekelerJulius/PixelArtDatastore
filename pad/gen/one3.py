@@ -330,61 +330,98 @@ def pyramid(plan, cen, lvls, pk):
     return out
 
 
-def loss(net, m, pal, x, palx, sig, taste, geo, per=False, plan=None, planx=None, use=None, lvw=(), neg=None,
-         sc=None, pal_area=0.0):
-    """each group's mean CE over its hidden tokens, the groups weighted alike; a pyramid's levels are one group (their
-    mean), each level's CE after the three for the log. The parts (and PER's rows) read only rows with a group's
-    token hidden (NaN else): a row with none adds no gradient, and averaging its 0 in would read a rarely hidden
-    level as learned. USE (hide's): the rows each group's loss reads. NEG, (rows, their negative captions, weight,
-    margin): those rows' plan CE again under another row's caption, and weight * relu(margin - (CE under it - CE under
-    their own)) added: the caption must explain its own image better than another's (todo/219), on the plan states
-    where the caption is all the model has; the mean gap goes last in the parts. SC: soft() maps for the net.
-    PAL_AREA (the training loss only): that share of the palette's term weights each hidden channel token by the
-    pixels on its slot, the rest by token as before. By token, slot 0 (the commonest colour, often half the image) is
-    3 of 192 tokens, ~0.5% of a phase A row's loss, so the dominant colour a caption names trains slowly
-    (words_pal.py, todo 222); by pixel the term is the colour error the image shows. The token share keeps the
-    unused slots' NONE (the colour count) and the small slots trained"""
-    lg, cl, pl = net(x, palx, sig, taste, geo, planx, sc) if sc is not None else net(x, palx, sig, taste, geo, planx)
+def soft_targets(cens, tau):
+    """-> [(K + 1, K + 1)] a level's soft targets (Train.soft_plan): row i spreads code i's mass over the level's codes
+    by softmax(cos(c_i, c_j) / TAU), CLEAR (the last class) kept one-hot. CENS: each level's (K, D) unit centres,
+    coarsest first. A code's near neighbours in centre space draw nearly the same image, so CE against a one-hot
+    counts a near miss as a full miss; the cost is that the optimum is the data's distribution smeared by the same
+    kernel, so a draw picks a neighbour more often (a small TAU keeps the smear to the nearest few)"""
+    out = []
+    for C in cens:
+        C = F.normalize(C.float(), dim=-1)
+        k = len(C)
+        t = torch.zeros(k + 1, k + 1, device=C.device)
+        t[:k, :k] = torch.softmax(C @ C.T / tau, 1)
+        t[k, k] = 1.0
+        out.append(t)
+    return out
+
+
+def _ce(out, m, pal, x, palx, plan, planx, use, levels, soft=None):
+    """-> (gs, lvs, pa, sq): loss()'s per-row reads of one forward OUT. GS: (row CE, row has a hidden token read) for
+    the pixels, the palette by token and, with a plan, the plan group (its levels' mean); LVS the same for each level;
+    PA the palette's row CE by pixel (pal_area's); SQ each level's row CE against SOFT's targets (soft_targets()), or
+    None"""
+    lg, cl, pl = out
     up, uc, uq = (u[:, None, None] for u in use) if use is not None else (True, True, True)
     lg = lg.masked_fill(~allowed(pal)[:, None, None], -1e4)
     hp = (x == MASK) & up
-    tgt = m.clamp(max=K)  # CLEAR is K, the pointer's last class; PAD is never hidden
-    ce = F.cross_entropy(lg.permute(0, 3, 1, 2), tgt, reduction="none")
+    ce = F.cross_entropy(lg.permute(0, 3, 1, 2), m.clamp(max=K), reduction="none")  # CLEAR is K; PAD never hidden
     mean = lambda v, h: ((v * h).sum((1, 2)) / h.sum((1, 2)).clamp(min=1), h.flatten(1).any(1))  # (row's CE, any)
     hc = (palx == CMASK) & uc
     cc = F.cross_entropy(cl.permute(0, 3, 1, 2), pal, reduction="none")
     gs = [mean(ce, hp), mean(cc, hc)]
-    lvs = []
-    for lq, q, qx, (_, _, k) in zip(_lv(pl), _lv(plan), _lv(planx), net.levels() if pl is not None else []):
-        hq = (qx == k + 2) & uq
-        lvs.append(mean(F.cross_entropy(lq.permute(0, 3, 1, 2), q.clamp(max=k), reduction="none"), hq))
+    n = torch.zeros(len(m), K + 2, device=m.device).scatter_add_(1, m.flatten(1).clamp(max=K + 1),
+                                                                 torch.ones(len(m), m[0].numel(), device=m.device))
+    w = n[:, :K, None] * hc  # a hidden channel token, by the pixels its slot colours
+    pa = (cc * w).sum((1, 2)) / w.sum((1, 2)).clamp(min=1e-6)  # 0 where no used slot is hidden, as mean() reads
+    lvs, sq = [], []
+    for i, (lq, q, qx, (_, _, k)) in enumerate(zip(_lv(pl), _lv(plan), _lv(planx), levels)):
+        hq, lp = (qx == k + 2) & uq, lq.permute(0, 3, 1, 2).float()
+        lvs.append(mean(F.cross_entropy(lp, q.clamp(max=k), reduction="none"), hq))
+        if soft is not None:
+            sq.append(mean(F.cross_entropy(lp, soft[i][q.clamp(max=k)].permute(0, 3, 1, 2), reduction="none"), hq)[0])
     if lvs:
         gs.append((sum(v for v, _ in lvs) / len(lvs), torch.stack([h for _, h in lvs]).any(0)))
-    gs += lvs if len(lvs) > 1 else []
-    rows = [torch.where(h, v, float("nan")) for v, h in gs]
+    return gs, lvs, pa, sq or None
+
+
+def loss(net, m, pal, x, palx, sig, taste, geo, per=False, plan=None, planx=None, use=None, lvw=(), neg=None,
+         sc=None, pal_area=0.0, soft=None):
+    """each group's mean CE over its hidden tokens, the groups weighted alike; a pyramid's levels are one group (their
+    mean), each level's CE after the three for the log. The parts (and PER's rows) read only rows with a group's
+    token hidden (NaN else): a row with none adds no gradient, and averaging its 0 in would read a rarely hidden
+    level as learned. USE (hide's): the rows each group's loss reads. SC: soft() maps for the net.
+    NEG, (rows, their negative captions, terms), each term (group, weight, margin, keep): those rows again under
+    another row's caption, and for the group ("plan" or "pal") weight * relu(margin - (CE under it - CE under their
+    own)) added on the rows KEEP marks (None: all): the caption must explain its own image better than another's
+    (todo/219), on the states where the caption is all the model has. The palette's CE there is the training term's
+    (PAL_AREA's mix), so the term pushes the colours a caption names. Each term's mean gap goes last in the parts.
+    PAL_AREA (the training loss only): that share of the palette's term weights each hidden channel token by the
+    pixels on its slot, the rest by token as before. By token, slot 0 (the commonest colour, often half the image) is
+    3 of 192 tokens, ~0.5% of a phase A row's loss, so the dominant colour a caption names trains slowly
+    (words_pal.py, todo 222); by pixel the term is the colour error the image shows. The token share keeps the
+    unused slots' NONE (the colour count) and the small slots trained.
+    SOFT (the training loss only, soft_targets()): each level's CE against its soft targets; the parts, PER and NEG
+    read the hard CE, so runs stay comparable"""
+    fw = lambda x, palx, sig, taste, geo, planx, sc: net(x, palx, sig, taste, geo, planx, *(() if sc is None else (sc,)))
+    out = fw(x, palx, sig, taste, geo, planx, sc)
+    levels = net.levels() if out[2] is not None else []
+    gs, lvs, pa, sq = _ce(out, m, pal, x, palx, plan, planx, use, levels, soft)
+    rows = [torch.where(h, v, float("nan")) for v, h in gs + (lvs if len(lvs) > 1 else [])]
     if per:
         return rows
-    tot = sum(v.mean() for v, _ in gs[:3])
+    tot = gs[0][0].mean() + gs[1][0].mean()
     if pal_area:  # only the training loss, as LVW: the parts and held() read the palette by token
-        b = len(m)
-        n = torch.zeros(b, K + 2, device=m.device).scatter_add_(1, m.flatten(1).clamp(max=K + 1),
-                                                               torch.ones(b, m[0].numel(), device=m.device))
-        w = n[:, :K, None] * hc  # a hidden channel token, by the pixels its slot colours
-        pa = (cc * w).sum((1, 2)) / w.sum((1, 2)).clamp(min=1e-6)  # 0 where no used slot is hidden, as mean() reads
         tot = tot + pal_area * (pa.mean() - gs[1][0].mean())
-    if lvw and lvs:  # only the training loss: the parts and held() stay comparable across runs
-        tot = tot + sum((w - 1) * v.mean() for w, (v, _) in zip(lvw, lvs)) / len(lvs)
+    if lvs:  # the plan group: its levels' mean, each by LVW (the training loss only) and against SOFT's targets
+        ws = tuple(lvw) + (1.0,) * (len(lvs) - len(lvw))
+        tot = tot + sum(w * v.mean() for w, v in zip(ws, sq or [v for v, _ in lvs])) / len(lvs)
     if neg is not None:
-        ix, sn, w, mg = neg
+        ix, sn, terms = neg
         cut = lambda v: [u[ix] for u in v] if isinstance(v, list) else v[ix]
-        other = loss(net, m[ix], pal[ix], x[ix], palx[ix], sn, taste[ix], geo[ix], True, cut(plan), cut(planx),
-                     [u[ix] for u in use] if use is not None else None,
-                     sc=None if sc is None else (sc[0][ix], sc[1][ix], [u[ix] for u in sc[2]]))[2]
-        gap = other - rows[2][ix]
-        ok = ~gap.isnan()
-        if ok.any():
-            tot = tot + w * F.relu(mg - gap[ok]).sum() / len(m)  # a row's share of the batch, as the CE terms
-        rows = rows + [gap]
+        go, _, pao, _ = _ce(fw(x[ix], palx[ix], sn, taste[ix], geo[ix], cut(planx),
+                               None if sc is None else (sc[0][ix], sc[1][ix], [u[ix] for u in sc[2]])),
+                            m[ix], pal[ix], x[ix], palx[ix], cut(plan), cut(planx),
+                            [u[ix] for u in use] if use is not None else None, levels)
+        grp = lambda g, p, name: g[2] if name == "plan" else (g[1][0] + pal_area * (p - g[1][0]), g[1][1])
+        for name, w, mg, keep in terms:
+            (vo, ho), (vs, hs) = grp(go, pao, name), grp(gs, pa, name)
+            on = ho & hs[ix] & (True if keep is None else keep)
+            gap = torch.where(on, vo - vs[ix], float("nan"))
+            if on.any():
+                tot = tot + w * F.relu(mg - gap[on]).sum() / len(m)  # a row's share of the batch, as the CE terms
+            rows = rows + [gap]
     return tot, tuple(r.detach().nanmean() for r in rows)
 
 
@@ -897,9 +934,15 @@ class Train:
     head_lr: float = 0.0      # with arch.pyr: an LR multiplier on the coarse levels' heads; 0 off (one3_front_feat.py)
     contrast: float = 0.0     # with arch.pk: the contrastive term's weight on phase A caption rows (loss NEG); 0 off
     contrast_m: float = 0.0   # its margin, nats of plan CE: a caption more than this ahead of another's adds nothing
-    contrast_front: float = 0.0  # 1: the term on the draw's first state only (every plan code hidden, phase A), where
-                                 # the caption is all the model has; a coarse level drawn, the finer ones should follow
-                                 # it, not the caption (owner 2026-12-16; one3_front_gap.py reads the gap it pushes)
+    contrast_pal: float = 0.0    # the same term on the palette (owner 2026-12-19): the ladder put the caption's loss in
+    contrast_pal_m: float = 0.0  # the drawn palette (real plan +.035 follow, real palette on top +.29); its margin,
+                                 # nats of the palette's training CE (pal_area's mix)
+    contrast_front: float = 0.0  # 1: each term on its group's first state only (phase A; the plan: every code hidden,
+                                 # the palette: every channel), where the caption is all it has beside the coarse codes
+                                 # drawn before it; a coarse level drawn, the finer ones should follow it, not the
+                                 # caption (owner 2026-12-16; one3_front_gap.py reads the gaps it pushes)
+    soft_plan: float = 0.0    # with arch.pyr: the plan levels' training CE against soft targets at this temperature on
+                              # their centres' cosine (soft_targets()); 0 one-hot (owner 2026-12-19, todo 219)
     text: str = "text"        # the caption segments: text (v3_side) or text2 (v3_text2.py: rejected florence2, idf tags)
     pw: tuple = ()            # a kept part's weight, title, view, desc, tags, author; () all 1 (v3_cap_mix.py)
     crop_text: float = 0.0    # 1: a window's image vector and caption come from its own pixels (Data.crops); 0 its source's
@@ -921,6 +964,27 @@ class Train:
     taste_tilt: float = 0.0   # the share of a micro-batch's rows swapped for rows whose own image scores taste >=
     taste_cut: float = 0.0    # taste_cut (Data.tilt): the quality anneal in the decay tail (owner 2026-12-16: 3.5);
                               # both 0 off, so a checkpoint from before them resumes
+
+
+def negatives(r, capr, use, planx, palx, sig):
+    """-> loss()'s NEG for a micro-batch, or None: each phase A caption row (CAPR, hide's USE) against the next such
+    row's caption SIG, a term for each of R's plan and palette weights. With R.contrast_front, only rows at some term's
+    first state, each term reading its own: the plan where every code is hidden (first_state), the palette where every
+    channel is. PLANX before the plan drop, which hides every level at any clock"""
+    terms = [(g, w, mg) for g, w, mg in (("plan", r.contrast, r.contrast_m), ("pal", r.contrast_pal,
+                                                                            r.contrast_pal_m)) if w]
+    if not terms:
+        return None
+    first = None
+    if r.contrast_front:
+        first = {"plan": first_state(planx, [*r.arch.pyr, r.arch.pk]), "pal": (palx == CMASK).flatten(1).all(1)}
+    on = capr & use[2]
+    if first is not None:
+        on = on & torch.stack([first[g] for g, *_ in terms]).any(0)
+    ix = on.nonzero()[:, 0]
+    if len(ix) < 2:
+        return None
+    return ix, sig[ix].roll(1, 0), [(g, w, mg, None if first is None else first[g][ix]) for g, w, mg in terms]
 
 
 def _pick(rng, every, some, share, n):
@@ -1164,6 +1228,12 @@ def main():
         D.lean(r.cap_share)
         print(f"captioned rows: {r.cap_share:.0%} of the draws from the {len(D.cap_k[0]) + len(D.cap_k[1])} "
               f"captioned ones" + ("" if D.cap_hi is None else f" ({len(D.cap_hi)} of the taste tilt's)"), flush=True)
+    tq = None
+    if r.soft_plan:
+        assert r.arch.pyr, "soft_plan reads the pyramid's centres"
+        tq = soft_targets([*D.lv, D.cen], r.soft_plan)
+        print(f"soft plan targets at {r.soft_plan}: a code keeps " + ", ".join(
+            f"{t[:-1, :-1].diagonal().mean():.2f}" for t in tq) + " of its mass, coarsest level first", flush=True)
     net = Net(r.arch).to(dev)
     net.grad_ckpt = args.grad_ckpt
     ema = torch.optim.swa_utils.AveragedModel(net, multi_avg_fn=torch.optim.swa_utils.get_ema_multi_avg_fn(r.ema))
@@ -1221,28 +1291,24 @@ def main():
         a = r.arch
         x, palx, planx, use = hide(m, pal, rng, r.rp, r.pe, plan, r.pp, a.pk, a.pyr, a.pyr_w, a.pal_w, r.phase_a,
                                    r.pal_joint, r.front, r.sparse, r.sparse_t, r.texp, r.tmix)
-        first = None
-        if r.contrast_front and plan is not None:  # before the plan drop, which hides every level at any clock
-            first = first_state(planx, [*a.pyr, a.pk])
+        # before the plan drop, which hides every level at any clock
+        neg = negatives(r, capr, use, planx, palx, sig) if plan is not None else None
         if plan is not None:  # the plan dropped as a group (every level): draws without one, and plan guidance
             drop = torch.from_numpy(rng.random(n) < r.plan_drop).to(dev)[:, None, None]
             planx = [torch.where(drop & (q != k + 1), k + 2, qx)
                      for q, qx, k in zip(_lv(plan), _lv(planx), [*r.arch.pyr, r.arch.pk])]
             planx = planx if r.arch.pyr else planx[0]
-        neg = None
-        if r.contrast and plan is not None:  # each phase A caption row against the next one's caption
-            ix = (capr & use[2] & (True if first is None else first)).nonzero()[:, 0]
-            neg = (ix, sig[ix].roll(1, 0), r.contrast, r.contrast_m) if len(ix) > 1 else None
         with torch.autocast(dev, amp, enabled=dev == "cuda"):
             sc = None
             if r.arch.soft and rng.random() < r.self_cond:
                 with torch.no_grad():
                     sc = soft(*fwd(x, palx, sig, taste, geo, planx), x, palx, planx, allowed(pal))
             lo, parts = loss(fwd, m, pal, x, palx, sig, taste, geo, plan=plan, planx=planx, use=use, lvw=r.lvw,
-                             neg=neg, sc=sc, pal_area=r.pal_area)
+                             neg=neg, sc=sc, pal_area=r.pal_area, soft=tq)
         scaler.scale(lo / B["acc"]).backward()
-        if r.contrast and neg is None:  # the gap's slot kept, so the parts stack
-            parts = (*parts, torch.full((), float("nan"), device=dev))
+        nt = bool(r.contrast) + bool(r.contrast_pal)
+        if nt and neg is None:  # the gaps' slots kept, so the parts stack
+            parts = (*parts, *[torch.full((), float("nan"), device=dev)] * nt)
         logs.append(torch.stack(parts).detach())
         return lo.detach()
 
@@ -1260,7 +1326,7 @@ def main():
         if len(logs) >= 500:
             v = torch.stack(logs).nanmean(0).tolist()
             names = ("pixel", "palette", "plan", *(f"plan{2 ** i}" for i in range(len(r.arch.pyr))), "plan16",
-                     *(("contrast gap",) if r.contrast else ()))
+                     *(("contrast gap",) if r.contrast else ()), *(("contrast pal gap",) if r.contrast_pal else ()))
             print(f"parts step {i}: " + "  ".join(f"{k} ce {a:.4f}" for k, a in zip(names, v)), flush=True)
             logs.clear()
         return lo

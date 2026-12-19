@@ -137,3 +137,49 @@ plan 1.0232 (1.018), DINO FD32 28.17 (28.82), struct AUC .758 (.736), taste 1.89
   block; the held losses do not show it. Whether pal_area sped the palette up is not separable: s0's gain grew no
   faster than in run2. The L0 rung repeated the eval's own draws (same rows, same seed): the next ladder reads L0 from
   the eval instead of drawing it again.
+
+**run4 (2026-12-19, from 12:05).** It forks run3's end for FH 12 on the same recipe and data, in three 5 h sessions
+on Kaggle's T4 x2 (`kg_ctl.py`; the evals on the second card), at a constant 1.2e-4 with the last quarter annealed.
+Its evals against run3's end (256 bench rows; follow top5 moves about ±.04 between evals, DINO FD32 about ±1):
+
+| eval | follow top5 | DINO FD32 | CLIP FD32 | struct AUC | stroke AUC | stat_gap | held pix / pal / plan |
+|---|---|---|---|---|---|---|---|
+| m4320 (run3's end) | .137 | 28.17 | | .758 | .761 | .846 | .1675 / 1.148 / 1.023 |
+| m4440 | .141 | 28.36 | 10.34 | .741 | .782 | .615 | .168 / 1.144 / 1.014 |
+| m4560 | .129 | 28.90 | 10.02 | .754 | .804 | .683 | .168 / 1.143 / 1.020 |
+| m4690 | .121 | 27.51 | 9.62 | .704 | .768 | .516 | .168 / 1.138 / 1.013 |
+| m4810 | .129 | 28.40 | 9.54 | .718 | .772 | .472 | .167 / 1.144 / 1.010 |
+
+- **Flat within noise at the constant rate, as expected after the fork.** run3 ended annealed to 0 and run4 went
+  straight back to 1.2e-4, which gives part of an anneal's gain back. The trainer's held probe moved ±0.2% over the
+  first session (2.3405 at the fork, 2.3297, 2.3355, 2.3306). The fair read is run4's own annealed end against
+  run3's, on the ladder. CLIP FD32 fell at each eval (10.34 to 9.54) and stat_gap from .615 to .472; neither has
+  a measured noise floor here, so neither is a finding yet.
+
+**The front gaps** (`probes/palette/one3_front_gap.py`, 256 bench rows, run4 at 4615 train-min, EMA weights): each
+row's CE under the next row's sentence minus under its own, at each group's first state.
+
+| state | mean gap, nats | 95% CI | quantiles 10 / 50 / 90 | rows below a margin |
+|---|---|---|---|---|
+| plan, everything hidden | 2.398 | [2.189, 2.616] | 0.280 / 2.336 / 4.796 | 25% below 1.0, 37% below 1.5 |
+| palette, everything hidden | 0.336 | [0.280, 0.393] | −0.078 / 0.243 / 0.847 | 51% below 0.25, 74% below 0.5 |
+| palette, real 1 x 1 and 2 x 2 given | 0.238 | [0.198, 0.278] | −0.061 / 0.172 / 0.649 | 61% below 0.25, 83% below 0.5 |
+
+The plan's gap falls from 2.98 at the 1 x 1 level to 2.05 at the 16 x 16 one. The pooled path read 1.99 on
+one3_pyr13 at 2355 train-min. The palette's gap is a seventh of the plan's, and 10% of rows read the other sentence
+as the better fit for their colours. This is the follow gap the ladder found in the drawn palette.
+
+**run5 (prepared 2026-12-19, owner: "start with front-only contrastive for palette and plan, as well as soft plan
+targets").** It forks run4's annealed end for FH 12 (`colab/run_words.sh`, `LEG=run5`), with:
+- `contrast_front` 1, `contrast` 1.0 with margin 1.5 (acts on 37% of the plan's rows), and `contrast_pal` 1.0
+  with margin 0.5 (74% of the palette's). Each term reads its own group's first state: the plan where every code is
+  hidden, the palette where every channel is, with the coarse codes drawn so far given, as the draw has them.
+- `soft_plan` 0.02: a code's CE target spreads over its neighbours by softmax(cos / 0.02) on the level's centres.
+  A code keeps 0.78 / 0.81 / 0.75 / 0.79 of its mass on the 1 / 2 / 4 / 8 a side levels, 0.95 on the 16 x 16 plan;
+  at 0.03 the 16 x 16 keeps 0.74 and a coarse code under 0.6. The cost: the optimum is the data smeared by the same
+  kernel, so a draw at temperature 1 picks a neighbouring code about a fifth of the time on the coarse levels.
+- **A kill-gate in the first session** (`kg_session.py`, `PAD_GATE_*`): the probe reads the init on GPU 1 while the
+  trainer starts, then the first `last.pt` past +30 train-min, paired by row. If neither term's change has its lower
+  95% bound above what training alone moves it in 30 min, the trainer stops and `kg_ctl.py` ends the leg.
+- **Yardstick:** free-draw follow top5 and the ladder's L0, paired against run4's end, with `cap_dino_fd32` no more
+  than 1.0 worse. A term that pushes the other sentence's CE up instead of its own down shows as held CE rising.

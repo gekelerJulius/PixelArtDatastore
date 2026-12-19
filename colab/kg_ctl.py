@@ -5,7 +5,8 @@ not be reached (no exec, and its log comes only at the end), hence sessions rath
 evals land when it ends. Signed links last an hour, so each session's input dataset (pad-train-in, private) is made
 just before its push. Stops at the run's own end, after N sessions, or on two failed sessions in a row.
 Env: KAGGLE_USERNAME, PAD_KG (the kaggle CLI), PAD_RUN (the run script), PAD_OUT (its folder under
-one3_pyr13_colab), PAD_RECIPE and PAD_DRAW (GPU 1's evals), PAD_SESSION_H (4), PAD_EV_MIN (120), SKIP (hf_sign.py).
+one3_pyr13_colab), PAD_RECIPE and PAD_DRAW (GPU 1's evals), PAD_SESSION_H (4), PAD_EV_MIN (120), SKIP (hf_sign.py),
+PAD_RUN_ENV (the run script's own variables, e.g. 'LEG=run5'), PAD_GATE_AT, PAD_GATE_BASE, PAD_GATE_MIN (the gate).
 Usage: kg_ctl.py N"""
 import glob, json, os, shutil, subprocess, sys, time
 from huggingface_hub import CommitOperationAdd
@@ -30,7 +31,10 @@ def inputs(n):
     sh(f"git -C {HERE}/.. archive --format=tar.gz -o {d}/code.tgz HEAD")
     shutil.copy(f"{HERE}/hf_stage.sh", f"{d}/stage.sh"); shutil.copy(f"{HERE}/{RS}", f"{d}/{RS}")
     env = {"SESSION_H": os.environ.get("PAD_SESSION_H", "4"), "RUN": RS, "OUT": OUT, "EV_MIN": os.environ.get(
-        "PAD_EV_MIN", "120"), "RECIPE": os.environ["PAD_RECIPE"], "DRAW": os.environ["PAD_DRAW"]}
+        "PAD_EV_MIN", "120"), "RECIPE": os.environ["PAD_RECIPE"], "DRAW": os.environ["PAD_DRAW"],
+           "RUN_ENV": os.environ.get("PAD_RUN_ENV", ""), "GATE_MIN": os.environ.get("PAD_GATE_MIN", ""),
+           "GATE_BASE": os.environ.get("PAD_GATE_BASE", ""),
+           "GATE_AT": os.environ.get("PAD_GATE_AT", "0") if n == 1 else "0"}  # the gate in the leg's first session
     open(f"{d}/session.env", "w").write("".join(f"{k}={v}\n" for k, v in env.items()))
     json.dump({"title": "pad-train-in", "id": DS, "licenses": [{"name": "other"}]}, open(f"{d}/dataset-metadata.json", "w"))
     new = "have access" in kg(f"datasets status {DS}", 120)  # "You don't have access": none yet, the name is ours
@@ -82,6 +86,8 @@ def main():
             continue
         st = wait(); log("session", n, st)
         tail = fetch_sync(n)
+        if any("GATE_FAILED" in open(f).read() for f in glob.glob(f"{WORK}/out{n}/*.log")):
+            log("KG_STOP: the gate failed (kg_session.py)"); return
         done = [l for l in tail.splitlines() if l.startswith("done at")]
         log("main.log:", " | ".join(l for l in tail.splitlines() if l.startswith(("eval", "done", "held")))[-600:])
         if done and "(stopped)" not in done[-1]: log("KG_RUN_END"); return
