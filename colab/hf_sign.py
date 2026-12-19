@@ -5,9 +5,11 @@ read, from the links and from the manifest the VM checks sizes by: a words run r
 58, one3.Data). Usage: sign.py OUTDIR"""
 import io, os, re, sys, tarfile, requests
 from huggingface_hub import HfApi
-out = sys.argv[1]; api = HfApi(token="proxy-injected"); skip = os.environ.get("SKIP")
+out = sys.argv[1]
+tok = os.environ.get("HF_TOKEN", "proxy-injected")  # here the proxy puts the token in; on Modal it is its secret
+api = HfApi(token=tok); skip = os.environ.get("SKIP")
 drop = lambda dest: bool(skip) and re.search(skip, dest) is not None
-s = requests.Session()
+s = requests.Session(); s.headers["Authorization"] = f"Bearer {tok}"
 urls, tar = [], tarfile.open(f"{out}/small.tar", "w")
 for repo, rt, top, pre in [("slasher366/pad-data", "dataset", "data", "datasets/"), ("slasher366/pad-runs", "model", "runs", "")]:
     for f in api.list_repo_tree(repo, repo_type=rt, recursive=True):

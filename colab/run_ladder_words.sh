@@ -5,7 +5,8 @@
 # remasking (rm2) none on top at 252 rows (.091). The words model reads a sentence instead of a vector, so its first
 # rungs at the eval's sampler, paired by row: L0 (the free draw, ~14 min on a T4), L5 and L4 (real plan, drawn
 # palette); L2 and L3 follow only if L4 is material. rm2's L0 ran second at first and was swapped for L4 once L5
-# read material (2026-12-18, todo 222). No training; the runtime stops at END.
+# read material (2026-12-18, todo 222). CK (default run3's best.pt, its 4320 end: did train.pal_area close the
+# palette's share?) and its OUT beside it. No training; the runtime stops at END.
 set -uo pipefail
 B=${B:-/content}
 D=${D:-$B/drive/MyDrive/PixelArtDatastore}
@@ -13,14 +14,14 @@ W=$D/runs/one3_pyr13_colab/words
 L=$B/run.log
 R=pad/gen/recipes/one3_words.toml
 DRAW="ps=2,tend=0.6,pclock=1,asteps=16,carry=0,cfg=2"  # the words run's eval sampler
-CK=$W/run2/best.pt
+CK=${CK:-$W/run3/best.pt}
 ph(){ echo "[$(date -Is)] $*" >> $L; }
 until grep -q DONE $B/stage.log; do sleep 10; done
 cd ${REPO:-$B/PixelArtDatastore}
 export HF_HUB_CACHE=$B/hf HF_HUB_OFFLINE=1 PAD_STORE=$B/store
 PY=${PY:-python}
 X=(${X:-})  # extra --set flags for a dry run
-OUT=$W/run2/ladder
+OUT=$(dirname $CK)/ladder
 mkdir -p $OUT/logs
 (while sleep 300; do cp $B/*.log $B/gpu.csv $OUT/logs/ 2>/dev/null; done) &  # a reclaimed VM keeps its logs
 nvidia-smi --query-gpu=timestamp,utilization.gpu,power.draw,memory.used,clocks.sm --format=csv,noheader -l 15 \

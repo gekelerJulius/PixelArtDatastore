@@ -13,7 +13,7 @@ H, RS, EV = float(E["SESSION_H"]), E["RUN"], float(E.get("EV_MIN", 120)) * 60
 OUT = f"/content/mirror/runs/one3_pyr13_colab/{E['OUT']}"
 KO, PY = "/kaggle/working", "python"
 def log(*a): print(time.strftime("%T"), f"[{(time.time() - T0) / 60:.0f} min]", *a, flush=True)
-def sh(c, t=None): return subprocess.run(c, shell=True, capture_output=True, text=True, timeout=t)
+def sh(c, t=None, env=None): return subprocess.run(c, shell=True, capture_output=True, text=True, timeout=t, env=env)
 def finish(why):
     log("finish:", why)
     os.makedirs(f"{KO}/out", exist_ok=True)
@@ -44,8 +44,9 @@ while True:
     if job and job[0].poll() is not None:
         p, snap, m = job
         log(f"eval m{m} rc", p.returncode); job = None
-        sh(f"cd {repo} && {PY} probes/palette/words_pal.py {snap} --recipe {R} --first 256 --out {OUT}/ev/pal_m{m}.json "
-           f">> /content/ev.log 2>&1", 3600) if p.returncode == 0 else None
+        if p.returncode == 0:  # g1 for its PAD_STORE: the noun head lives in the store
+            sh(f"cd {repo} && {PY} probes/palette/words_pal.py {snap} --recipe {R} --first 256 "
+               f"--out {OUT}/ev/pal_m{m}.json >> /content/ev.log 2>&1", 3600, g1)
         os.remove(snap)
     lp = f"{OUT}/last.pt"
     if job is None and os.path.exists(lp) and os.path.getmtime(lp) > seen and time.time() < stop_at:

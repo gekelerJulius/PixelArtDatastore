@@ -1,8 +1,10 @@
 """One commit of run files to slasher366/pad-runs, the history squashed and the unreferenced checkpoints deleted after
 any .pt: shared by the Colab controller (hf_ctl.py) and the Kaggle one (kg_ctl.py)."""
+import os
 from huggingface_hub import HfApi
 REPO = "slasher366/pad-runs"
-api = HfApi(token="proxy-injected")
+# here the proxy puts the token in; on Modal (modal_app.py) it is the hf secret
+api = HfApi(token=os.environ.get("HF_TOKEN", "proxy-injected"))
 
 
 def commit(ops, log):
