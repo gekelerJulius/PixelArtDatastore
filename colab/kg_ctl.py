@@ -85,5 +85,6 @@ def main():
         fails = fails + 1 if not done else 0  # no "done at": the session failed before the trainer ended cleanly
         if fails >= 2: log("KG_STOP: two failed sessions"); return
     log("KG_SESSIONS_DONE")
-try: main()
-except BaseException as e: log("KG_CRASH", repr(e)[:300]); raise
+if __name__ == "__main__":
+    try: main()
+    except BaseException as e: log("KG_CRASH", repr(e)[:300]); raise
