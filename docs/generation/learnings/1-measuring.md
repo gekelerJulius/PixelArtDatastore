@@ -117,3 +117,10 @@
   clear and flat pixels were 77% of the held pixel weight and 13% of the loss (detail CE 0.786 against 0.03-0.06).
   CE already moves the pressure to what is not yet learned; re-weight only if detail CE stalls while the rest falls.
   [40](../palette-index/coarse-to-fine/8-any-vs-raster/40-commitment-noise-and-the-coarse-code.md)
+- **97. A conditioned run can learn its condition while every held CE and FD is flat: read the paired follow.**
+  The words model's run3 ended its 6 train-h, decay tail included, with held pixel, palette and plan CE and DINO
+  FD32 level with run2's end. Paired by row on 256 bench captions, its free draw's follow top5 rose .078 to .137
+  [+.012, +.109], and the caption's pull on the palette (slot 1: −0.248 to −0.382 nats) and on the first plan step
+  (−1.32 to −1.61) kept growing. Held CE averages over every mask state, most of them rich in context the caption
+  cannot add to; follow and the caption-minus-none gain read the condition alone. Don't call a conditioned run
+  done on its losses. [todo 222](../../../todo/222-every-word-into-the-model/01-the-runs.md)

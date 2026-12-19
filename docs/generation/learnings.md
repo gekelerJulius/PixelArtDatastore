@@ -35,6 +35,7 @@ spots) → 47.
 - **86.** Bound what the condition says about a token with a fitted classifier, and set the model's head beside it.
 - **88.** While held CE falls, train on through a draw slide; stop only for a strong reason.
 - **90.** Before re-weighting the easy pixels, read their share of the loss: CE already favours the hard ones.
+- **97.** A conditioned run can learn its condition while held CE and FD are flat: read the paired follow.
 
 ## [Diagnosing a gap](learnings/2-diagnosing.md)
 
