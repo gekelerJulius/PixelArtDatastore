@@ -16,9 +16,8 @@ cd /content/PixelArtDatastore
 (apt-get -qq install -y zstd >/dev/null 2>&1; ph "zstd rc=$?") &
 mkdir -p /content/dl && tar -xf /content/small.tar -C /content/dl
 # 8 streams: one signed-URL stream ran ~37 MB/s
-awk '{print $1; print $2; print ($3 == "" ? "-" : $3)}' /content/urls.txt | xargs -n3 -P8 sh -c \
-  'mkdir -p "$(dirname /content/dl/$0)" && curl -sfL --retry 5 -o "/content/dl/$0" "$1" \
-     && { [ "$2" = - ] || echo "$2  /content/dl/$0" | sha256sum -c --quiet --status; } || echo "FAIL $0" >> /content/dl_fail.txt'
+: > /content/dl_fail.txt
+awk '{print $1, $2, ($3 == "" ? "-" : $3)}' /content/urls.txt | xargs -n3 -P8 sh /content/PixelArtDatastore/colab/hf_fetch.sh
 [ -s /content/dl_fail.txt ] && { ph "download or sha256 FAILED $(wc -l < /content/dl_fail.txt)"; exit 1; }
 ph "downloaded $(du -sh /content/dl | cut -f1)"
 mkdir -p /content/v3
