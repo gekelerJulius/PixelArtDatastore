@@ -1,6 +1,8 @@
 #!/bin/bash
 # On a Colab VM, detached: stages code, data and the run folder from Hugging Face with no Drive and no token.
-# /content/urls.txt holds "DEST URL" lines (signed, an hour long) made by the controller; DEST is under /content/dl.
+# /content/urls.txt holds "DEST URL SHA256" lines (signed, an hour long) made by the controller; DEST is under
+# /content/dl. Each file is checked against HF's sha256 by its download worker as it lands, still in the page cache,
+# eight at a time beside the other downloads: the one pass over 54 GB after the download took 13 of 23 minutes.
 set -uo pipefail
 L=/content/stage.log; M=/content/mirror
 t0=$(date +%s); ph(){ echo "[$(( $(date +%s)-t0 ))s] $*" >> $L; }
@@ -14,9 +16,10 @@ cd /content/PixelArtDatastore
 (apt-get -qq install -y zstd >/dev/null 2>&1; ph "zstd rc=$?") &
 mkdir -p /content/dl && tar -xf /content/small.tar -C /content/dl
 # 8 streams: one signed-URL stream ran ~37 MB/s
-awk '{print $1; print $2}' /content/urls.txt | xargs -n2 -P8 sh -c \
-  'mkdir -p "$(dirname /content/dl/$0)" && curl -sfL --retry 5 -o "/content/dl/$0" "$1" || echo "FAIL $0" >> /content/dl_fail.txt'
-[ -s /content/dl_fail.txt ] && { ph "download FAILED $(wc -l < /content/dl_fail.txt)"; exit 1; }
+awk '{print $1; print $2; print ($3 == "" ? "-" : $3)}' /content/urls.txt | xargs -n3 -P8 sh -c \
+  'mkdir -p "$(dirname /content/dl/$0)" && curl -sfL --retry 5 -o "/content/dl/$0" "$1" \
+     && { [ "$2" = - ] || echo "$2  /content/dl/$0" | sha256sum -c --quiet --status; } || echo "FAIL $0" >> /content/dl_fail.txt'
+[ -s /content/dl_fail.txt ] && { ph "download or sha256 FAILED $(wc -l < /content/dl_fail.txt)"; exit 1; }
 ph "downloaded $(du -sh /content/dl | cut -f1)"
 mkdir -p /content/v3
 for f in /content/dl/data/v3/*; do
@@ -24,9 +27,11 @@ for f in /content/dl/data/v3/*; do
              *.part[0-9][0-9][0-9]) ;;
              *) [ -f $f ] && mv $f /content/v3/;; esac
 done
-# every v3 file against the sha256 taken on the Drive side
-(cd /content && awk '{print $3"  "$1}' /content/dl/data/manifest.txt | sha256sum -c --quiet) \
-  || { ph "v3 checksum FAILED"; exit 1; }
+# every v3 file at its size on the Drive side: its bytes are HF's, checked part by part above, and a joined file is
+# its parts in order, so a missing or short part is all that is left to catch
+(cd /content && awk '{print $1, $2}' /content/dl/data/manifest.txt | while read -r f n; do
+   [ "$(stat -c %s "$f" 2>/dev/null)" = "$n" ] || echo "$f"; done > /content/size_bad.txt)
+[ -s /content/size_bad.txt ] && { ph "v3 size check FAILED: $(head -3 /content/size_bad.txt | tr '\n' ' ')"; exit 1; }
 ph "v3 checked $(du -sh /content/v3 | cut -f1)"
 wait
 zstd -dq --rm -f /content/v3/crop_sig.npy.zst -o /content/v3/crop_sig.npy && ph "crop_sig unpacked"
