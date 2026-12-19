@@ -1,4 +1,4 @@
-## 14em. The taste head's `>=4` precision is mostly the deck, and the deck is still the answer
+# 14em. The taste head's `>=4` precision is mostly the deck, and the deck is still the answer
 
 `probes/pref_anneal.py`, out-of-fold weighted ridge - the model
 `pad/pref.py` deploys - over the 2,190 `pref` cards answered by 2026-09-22.

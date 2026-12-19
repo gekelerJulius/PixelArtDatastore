@@ -5,7 +5,7 @@
 CPU and network only, so it runs alongside the GPU pipeline (`pad run`).
 Everything lands in `data/<source>/`, is inserted with `source`, `license` and a
 `meta` JSON blob (title / description / alt text / tags / page url), and is then
-picked up by the normal pipeline: clean → embed → caption → attrs.
+picked up by the normal pipeline: clean → embed → gate → caption.
 
 `seen(url)` records every url that has been fetched, so re-running a source is
 cheap and only picks up what is new. A download that failed with anything but
@@ -26,9 +26,9 @@ near-duplicates are left for `pad dupes` to judge.
 | `searx-things` | `"<thing> pixel art"` over a ~150-noun list, for when one query repeats itself | unknown | same |
 | `pixilart` | pixilart.com, every public artwork, newest first; page p of the API is the 11 ids below p | unknown, user uploads | its app's JSON API `/api/w/gallery/<sort>/<page>` with flaresolverr's cf_clearance carried by curl_cffi impersonating Chrome (httpx's TLS fingerprint is refused), 11 artworks a page, ids walked downward; images straight off the CDN |
 | `pixeljoint` | pixeljoint.com, every artwork page by id, newest first (~165k) | unknown, user uploads | plain http, `id='mainimg'` on `/pixelart/<id>.htm`, else its `og:image` |
-| `spriters` | The Spriters Resource, every platform (pixel-era first, 3D-era last), every sheet | game rips | Cloudflare, but the cf_clearance cookie flaresolverr earns is honoured from httpx (`scrape.CF_HOSTS`); the png is guessed and a 404 reads the asset page for the real link, a gif or a zip of sheets; sheets land whole and `split` cuts them |
-| `arctic` | Arctic Shift, the pushshift archive kept current: `--sub all` is the dump subs' catch-up plus new pixel subs, `--sub fanart` the game fan-art subs | unknown, user posts | JSON API, no auth, 100 posts a request |
-| `reddit-authors` | every post, in any sub, by an author with 5+ live images and 90%+ kept | unknown, user posts | Arctic Shift by author; medium and the suspects tier gate what is not pixel art |
+| `spriters` | The Spriters Resource, every platform (pixel-era first, 3D-era last), every sheet | game rips | Cloudflare, but the cf_clearance cookie flaresolverr earns is honoured from httpx (`scrape.CF_HOSTS`); the png is guessed and a 404 reads the asset page for the real link, a gif or a zip of sheets; sheets land whole and `split` records their grid (it never cuts) |
+| `arctic` | Arctic Shift, the pushshift archive kept current: `--sub all` is the dump subs' catch-up plus new pixel subs (game and game-dev subs dropped 2026-10-18: mostly screenshots, docs/measured/bookkeeping.md § 14jk) | unknown, user posts | JSON API, no auth, 100 posts a request |
+| `reddit-authors` | every post, in any sub, by an author with 5+ live images and 90%+ kept | unknown, user posts | Arctic Shift by author; medium and the reject stage gate what is not pixel art |
 | `itch` | itch.io free pixel-art asset packs | free, terms vary per project | flaresolverr; listing → project page → full-size screenshots + title + description |
 | `reddit` | r/PixelArt and friends, every image post incl. galleries | unknown, user posts | headless Chromium via playwright, see below |
 

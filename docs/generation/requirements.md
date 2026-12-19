@@ -15,6 +15,6 @@ Fixed at the outset, and every choice below is downstream of them.
 | Transparency | wanted for sprites, if it can be had cheaply |
 | From scratch | acceptable, if it measurably wins |
 
-The corpus is diverse on purpose: isolated sprites, full scenes, and some
-non-pixel digital art. That diversity is an asset here, not noise — see
-[Curriculum](#curriculum-the-notpix-anneal).
+The corpus is diverse on purpose: isolated sprites and full scenes. Its
+non-pixel art was retired by the medium gate and its files are purged, so
+neither model trains on it ([sprite model](sprite-model.md#curriculum-a-quality-anneal-no-phase-1)).

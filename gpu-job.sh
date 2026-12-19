@@ -17,8 +17,12 @@ name=$1; shift
 # same reason run-all.sh sets it: the caching allocator fragments VRAM across
 # a long run, and 12GB has no slack to spare.
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+# no ManagedOOMPreference=omit, which run-all.sh has: that is safe on proven
+# jobs, and a dev job is by definition not one. Omit on Strata (2026-10-07) left
+# oomd only the desktop to kill and the box was power-cycled. MemoryMax is the
+# cap; under pressure oomd should kill this and nothing else.
 setsid systemd-run --user --scope -E PYTORCH_CUDA_ALLOC_CONF -u "pad-job-$name" --collect \
-    -p MemoryMax=48G -p MemorySwapMax=0 -p ManagedOOMPreference=omit \
+    -p MemoryMax=48G -p MemorySwapMax=0 \
     "$@" >> "logs/pad-job-$name.log" 2>&1 < /dev/null &
 disown
 echo "pad-job-$name started; log: logs/pad-job-$name.log"

@@ -1,0 +1,69 @@
+"""One Kaggle session of a run staged from HF as a Colab VM is (hf_stage.sh, under /content, which Kaggle's image also
+has), on Kaggle's free T4 x 2: the run script trains on GPU 0 with its draw evals switched off, and GPU 1 evals a copy of
+last.pt every EV_MIN train-min (--eval-only, the same draws and suite) and reads its palette (words_pal.py), so the
+trainer never stops for the ~30 min a cfg 2 eval costs a T4 (a fifth of a Colab session at one every 120 train-min).
+At SESSION_H it asks the trainer to stop (OUT/stop: a save, no eval), lets a running eval finish, and leaves the run
+folder and the logs in /kaggle/working, which kg_ctl.py fetches and syncs to HF; the next session resumes last.pt.
+Its input dataset (kg_ctl.py) holds session.env, code.tgz, stage.sh, the run script, urls.txt and small.tar."""
+import glob, os, shutil, subprocess, time
+T0 = time.time()
+IN = os.path.dirname(glob.glob("/kaggle/input/**/session.env", recursive=True)[0])
+E = dict(l.rstrip("\n").split("=", 1) for l in open(f"{IN}/session.env") if "=" in l)
+H, RS, EV = float(E["SESSION_H"]), E["RUN"], float(E.get("EV_MIN", 120)) * 60
+OUT = f"/content/mirror/runs/one3_pyr13_colab/{E['OUT']}"
+KO, PY = "/kaggle/working", "python"
+def log(*a): print(time.strftime("%T"), f"[{(time.time() - T0) / 60:.0f} min]", *a, flush=True)
+def sh(c, t=None, env=None): return subprocess.run(c, shell=True, capture_output=True, text=True, timeout=t, env=env)
+def finish(why):
+    log("finish:", why)
+    os.makedirs(f"{KO}/out", exist_ok=True)
+    if os.path.isdir(OUT):  # the run folder without the eval copies
+        shutil.copytree(OUT, f"{KO}/out/{E['OUT']}", dirs_exist_ok=True, ignore=shutil.ignore_patterns("snap_*.pt"))
+    for f in glob.glob("/content/*.log") + glob.glob("/content/*.csv") + glob.glob("/content/*.out"):
+        shutil.copy(f, f"{KO}/out/")
+    raise SystemExit(0)
+os.makedirs("/content", exist_ok=True)
+for f in os.listdir(IN):
+    if os.path.isdir(f"{IN}/{f}"):  # Kaggle unpacks an uploaded archive: small.tar arrives as small/, into place here
+        src = f"{IN}/{f}/{f}" if os.path.isdir(f"{IN}/{f}/{f}") else f"{IN}/{f}"
+        shutil.copytree(src, "/content/dl", dirs_exist_ok=True); log(f, "->", "/content/dl:", os.listdir("/content/dl"))
+    else: shutil.copy(f"{IN}/{f}", "/content/")
+sh("chmod +x /content/*.sh; /content/stage.sh")
+st = open("/content/stage.log").read()
+log("stage:", st.strip().splitlines()[-3:])
+if "DONE" not in st: finish("stage failed")
+# EVERY: the run script's train-min between draw evals, past any session: GPU 1 does them
+tr = subprocess.Popen(f"cd /content && D=/content/mirror PAD_SAVE_S=900 CUDA_VISIBLE_DEVICES=0 EVERY=1000000 "
+                      f"setsid /content/{RS} > /content/run.out 2>&1", shell=True)
+R, DRAW = E["RECIPE"], E["DRAW"]
+repo = "/content/PixelArtDatastore"; g1 = dict(os.environ, CUDA_VISIBLE_DEVICES="1", HF_HUB_CACHE="/content/hf",
+                                               HF_HUB_OFFLINE="1", PAD_STORE="/content/store")
+nxt, job, seen = None, None, 0.0
+stop_at = T0 + H * 3600
+while True:
+    if job and job[0].poll() is not None:
+        p, snap, m = job
+        log(f"eval m{m} rc", p.returncode); job = None
+        if p.returncode == 0:  # g1 for its PAD_STORE: the noun head lives in the store
+            sh(f"cd {repo} && {PY} probes/palette/words_pal.py {snap} --recipe {R} --first 256 "
+               f"--out {OUT}/ev/pal_m{m}.json >> /content/ev.log 2>&1", 3600, g1)
+        os.remove(snap)
+    lp = f"{OUT}/last.pt"
+    if job is None and os.path.exists(lp) and os.path.getmtime(lp) > seen and time.time() < stop_at:
+        seen = os.path.getmtime(lp)
+        t = float(sh(f"{PY} -c \"import torch; print(torch.load('{lp}', map_location='cpu', weights_only=False)['t'])\"")
+                  .stdout.strip() or "nan")
+        if nxt is None: nxt = (t // EV + 1) * EV  # the first mark past the state the session came in with
+        if t >= nxt:
+            m = int(t // 60); snap = f"{OUT}/snap_{m}.pt"; shutil.copy(lp, snap)
+            os.makedirs(f"{OUT}/ev", exist_ok=True)
+            log(f"eval at {m} train-min")
+            job = (subprocess.Popen(f"cd {repo} && {PY} -m pad.gen.one3 {R} --out {OUT}/ev --eval-only {snap} "
+                                    f"--draw '{DRAW}' --tag m{m} >> /content/ev.log 2>&1", shell=True, env=g1), snap, m)
+            nxt = (t // EV + 1) * EV
+    if tr.poll() is not None and job is None: finish(f"run script ended rc {tr.returncode}")
+    if time.time() >= stop_at and tr.poll() is None and not os.path.exists(f"{OUT}/stop"):
+        log("session time: stopping the trainer"); open(f"{OUT}/stop", "w").close()
+    if time.time() >= stop_at + 3600:  # a trainer or an eval that will not end: take what there is
+        finish("overran")
+    time.sleep(30)

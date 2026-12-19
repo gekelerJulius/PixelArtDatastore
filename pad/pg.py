@@ -80,8 +80,12 @@ images = sa.Table(
     # a predicate a partial index can answer has to live on the row it filters.
     sa.Column("human_medium", sa.Text),
     sa.Column("pix_conf", sa.Float),        # medium.PIX probability
-    sa.Column("tier", sa.Text),             # the latest suspects round's tier
+    sa.Column("tier", sa.Text),             # suspects v38's tier; history, unwritten since 2026-10-09
     sa.Column("has_meta", sa.Boolean, nullable=False, server_default="false"),
+    sa.Column("reject_p", sa.Float),        # reject.CUT reads it; the gate's P(bad)
+    # bg.SCENE's P(scene), copied beside the fact: the LLM stages work scenes
+    # first and an index key cannot reach into `image_facts`
+    sa.Column("scene_p", sa.Float),
 
     # One timestamp per stage whose pending set was an anti-join. Written in
     # the same statement as the stage's output, so there is no second site to
@@ -92,16 +96,26 @@ images = sa.Table(
     _ts("arrival_at"),
     _ts("tier_at"),
     _ts("medium_at"),
+    _ts("reject_at"),
     # Two captioners, two columns. ponytail: a third captioner is a column and
     # an Alembic revision; a `stage_state` side table would be the anti-join
     # this design exists to delete.
     _ts("cap_florence2_at"),
     _ts("cap_wd_at"),
+    _ts("cap_qwen_at"),
+    # `noun-tags`' stamp: the tags are rows of `image_tags`, so no score
+    # column can stand in for it the way `scene_p` does
+    _ts("nountag_at"),
     _ts("aligned_at"),
     _ts("text_at"),
     _ts("focus_at"),
     _ts("neigh_at"),
     _ts("attrs_at"),
+    # `pad palette` (entry 58). The stamp, not an anti-join on `image_facts`:
+    # three quarters of the gated corpus matches no published palette, and a
+    # `NOT EXISTS` over the facts would re-scan those rows on every run,
+    # forever. Written in the same commit as the tag.
+    _ts("palette_at"),
 
     sa.CheckConstraint(f"state IN {STATES}", name="images_state"),
 )
@@ -121,6 +135,10 @@ image_side = sa.Table(
 
 # The measurement vector. One shape that was already right: twelve axes read
 # together by the robust z-scores, so it stays wide and typed.
+# `seam`/`tile_unit`/`bbox`/`fill` (entry 57, pad/geom.py) are the four facts a
+# canvas has before a model reads it. Nullable with no default, so 0014 is a
+# catalogue change: the pass that fills them is the pending predicate widening,
+# which is the owner's attended step and not this schema change.
 image_stats = sa.Table(
     "image_stats", meta,
     sa.Column("image_id", sa.BigInteger, sa.ForeignKey("images.id", ondelete="CASCADE"),
@@ -129,7 +147,9 @@ image_stats = sa.Table(
         "brightness", "contrast", "luma_range", "sat_mean", "sat_std",
         "cast_rg", "cast_yb", "colorfulness", "hue_conc", "edge_density",
         "entropy", "dom_share", "noise", "emb_iso", "cap_iso", "notpix",
-        "dither", "aa")),
+        "dither", "aa", "snow", "seam", "fill")),
+    sa.Column("tile_unit", sa.Integer),
+    sa.Column("bbox", JSONB),
 )
 
 # Categorical claims, from whoever made them. Tall because the facts really are
@@ -156,6 +176,9 @@ image_facts = sa.Table(
 # and force every single-valued write to DELETE before INSERT to avoid
 # accumulating contradictory answers. Its own table keeps that upsert clean and
 # gives /label's GROUP BY a narrow one to scan (2026-09-18; redesign.md § 3).
+# The comma list in `captions` is the source and `ingest.sync_tags` the only
+# writer: for three weeks nothing was, and the table stood at those 746k images
+# while the list reached 3.93M (entry 131, § 14ih).
 image_tags = sa.Table(
     "image_tags", meta,
     sa.Column("image_id", sa.BigInteger, sa.ForeignKey("images.id", ondelete="CASCADE"),
@@ -243,7 +266,92 @@ dupe_edges = sa.Table(
     # veto's pending set, because that set is "cos IS NULL" (revision 0002).
     sa.Column("score", sa.Float),
     sa.Column("cos", sa.Float),
+    # `variants.audit`'s third number, on `relation = 'moved'` only: the share
+    # of pixels that differ between the two files. A third column and not
+    # `score`, for the reason above - it was the string `moved 0.017`, one
+    # relation per thousandth (todo/done/135, revision 0022).
+    sa.Column("dpix", sa.Float),
     _ts("at", nullable=False),
+)
+
+# Who made an image, resolved (TODO entry 109). The scraper's string stays in
+# `image_side.meta` and is the *uploader*; claims that disagree with it (a
+# title's credit, a proved repost) are `image_facts` rows; `author.resolve`
+# folds both and the aliases below into this one row per image, so the six
+# consumers that each spelled "same author" as their own SQL over meta read one
+# indexed column. `raw` is the key before merging, which is what makes a merge
+# an edit of `author_alias` and a re-run, never a rewrite. `kind` is 'person'
+# or 'game': a spriters game groups a split and a sampling weight but has many
+# artists, so nothing fits an author style on it. All states, because a copy
+# family's earliest post is often the retired one.
+image_author = sa.Table(
+    "image_author", meta,
+    sa.Column("image_id", sa.BigInteger, sa.ForeignKey("images.id", ondelete="CASCADE"),
+              primary_key=True),
+    sa.Column("author", sa.Text, nullable=False),
+    sa.Column("raw", sa.Text, nullable=False),
+    sa.Column("kind", sa.Text, nullable=False),     # person|game
+    sa.Column("source", sa.Text, nullable=False),   # scrape|title|ocr|human
+    sa.Index("idx_image_author", "author"),
+)
+
+# "These two keys are one author", as an edge with the method that proposed it
+# - `dupe_edges` for names. A merge is a row here and nothing else.
+author_alias = sa.Table(
+    "author_alias", meta,
+    sa.Column("a", sa.Text, primary_key=True),
+    sa.Column("b", sa.Text, primary_key=True),
+    sa.Column("origin", sa.Text, primary_key=True),  # handle+space|handle+copy|human|link
+    sa.Column("score", sa.Float),
+    _ts("at", nullable=False),
+)
+
+# Every answer a person gave, in order, and never overwritten (TODO entry 100).
+# The stores above hold one answer per key - `verdicts` (image, model),
+# `image_facts` (image, attr, source), `human_medium` one column - so a second
+# look either overwrote the first or needed an attr of its own, which is what
+# `reject_suspect:again` was. Those columns are now what this log *resolves*
+# to (pad/answers.py), so no reader of them changed. `task` names the store row:
+# `v:<model>`, `f:<attr>`, `medium`, or `pair` with `other_id` the second image.
+answers = sa.Table(
+    "answers", meta,
+    sa.Column("id", sa.BigInteger, primary_key=True),
+    sa.Column("image_id", sa.BigInteger, sa.ForeignKey("images.id"), nullable=False),
+    sa.Column("other_id", sa.BigInteger, sa.ForeignKey("images.id")),
+    sa.Column("task", sa.Text, nullable=False),
+    sa.Column("value", sa.Text, nullable=False),
+    _ts("at", nullable=False),
+    sa.Column("deck", sa.Text),
+    # drawn as a blind second look at an answer at least answers.AGE old
+    sa.Column("reask", sa.Boolean, nullable=False, server_default="false"),
+    sa.Index("answers_key", "task", "image_id", "other_id"),
+    sa.Index("answers_image", "image_id"),
+)
+
+# A number a person sets in the app and every process reads live (entry 16's
+# `dupe_cut`). A table rather than a constant because the pipeline builds its
+# gate once at import: a cut that took a code edit and a restart to move is
+# not one a person sets from /pairs.
+settings = sa.Table(
+    "settings", meta,
+    sa.Column("key", sa.Text, primary_key=True),
+    sa.Column("value", sa.Float, nullable=False),
+    _ts("at", nullable=False),
+)
+
+# One row per (head, metric) per `pad evals` run: each stored head's
+# predictions against the owner's key, so a column going stale shows up as a
+# move here and is not found by accident, as `notpix` was on 28.5% of rows
+# (§ 14de, todo/done/151).
+evals = sa.Table(
+    "evals", meta,
+    sa.Column("head", sa.Text, primary_key=True),
+    sa.Column("metric", sa.Text, primary_key=True),
+    _ts("at", primary_key=True),
+    sa.Column("value", sa.Float, nullable=False),
+    sa.Column("lo", sa.Float),
+    sa.Column("hi", sa.Float),
+    sa.Column("n", sa.Integer, nullable=False),
 )
 
 pair_verdicts = sa.Table(
@@ -303,10 +411,18 @@ emb_text = vectors("emb_text", 1024)
 # over exactly it. The yardstick is § 14dw's table under 0.1s a probe.
 LIVE = "state = 'live'"
 
-# The captioners' gate (pipeline.GATE), as a predicate rather than three
+# The captioners' gate (pipeline.GATE), as a predicate rather than
 # correlated EXISTS. `dupes.last` stays an ORDER BY and is not part of it.
+# It read `tier IN ('train', 'kept', 'unscored')` as well until 2026-10-07.
+# Suspects' v38 was fit on 2.16M rows on 09-17 and called 79% of a 7.87M-row
+# corpus "not certified" (78% of pixeljoint), so 4.1M live rows sat uncaptioned
+# beside an idle card. Every one had already survived the `reject` stage,
+# which retires what a person would throw away (5.46M). A live row is the
+# reject half of the gate now. Nothing has written `tier` since the stage left
+# on 2026-10-09 and its pending set went with revision 0020 (todo/done/136):
+# the column is what v38 last said, on the rows that existed then.
 GATE = ("(human_medium = 'pixel art' OR (coalesce(human_medium, 'unclear') = 'unclear'"
-        " AND pix_conf >= {conf})) AND tier IN ({tiers}) AND arrival_at IS NOT NULL")
+        " AND pix_conf >= {conf})) AND arrival_at IS NOT NULL")
 
 PENDING = {
     "clean":             "clean_path IS NULL",
@@ -316,51 +432,72 @@ PENDING = {
     "split":             "embedded_at IS NOT NULL AND sheet IS NULL",
     "arrival":           "shape_sha IS NOT NULL AND embedded_at IS NOT NULL"
                          " AND arrival_at IS NULL",
-    "suspects":          "shape_sha IS NOT NULL AND embedded_at IS NOT NULL"
-                         " AND measured_at IS NOT NULL AND tier_at IS NULL",
     "medium":            "embedded_at IS NOT NULL AND medium_at IS NULL",
+    # no stamp of its own: the score is the column, and a refit rescores
+    # every row itself (bg.scene_score)
+    "scene":             "embedded_at IS NOT NULL AND scene_p IS NULL",
+    # measured too: `reject.features` reads `image_stats`, and a row scored
+    # before `measure` would be judged on NaNs and never rescored
+    "reject":            "embedded_at IS NOT NULL AND measured_at IS NOT NULL"
+                         " AND reject_at IS NULL",
     "caption-florence2": "clean_path IS NOT NULL AND cap_florence2_at IS NULL",
     "caption-wd-tagger": "clean_path IS NOT NULL AND cap_wd_at IS NULL",
+    # scene rows only: a paragraph has one reader, the scene model, and one
+    # qwen3-vl call names the subject more often than any merge of the other
+    # captioners, 0.728 against 0.609 (docs/measured/captioners.md § 14hu,
+    # § 14hv). `scene` writes the score it waits for.
+    "caption-qwen3-vl":  "clean_path IS NOT NULL AND cap_qwen_at IS NULL AND scene_p >= 0.5",
+    # the noun head's tags (nouns.tag_run), every live row with a vector:
+    # wd-tagger's `content_tags` arm without its card or its gate (todo/143)
+    "noun-tags":         "embedded_at IS NOT NULL AND nountag_at IS NULL",
     "align":             "embedded_at IS NOT NULL AND aligned_at IS NULL",
     # "has a caption, has no text vector", which was a GROUP BY anti-join over
     # `captions` - one of the scan class this redesign is about.
     "embed-text":        "text_at IS NULL AND (cap_florence2_at IS NOT NULL"
                          " OR cap_wd_at IS NOT NULL)",
-    "artist-focus":      "has_meta AND focus_at IS NULL AND cap_wd_at IS NOT NULL",
+    # `cap_wd_at IS NOT NULL` was here, an ordering left from `attrs`; the
+    # tagger left `STAGES` (todo/143), so it would strand every new row
+    "artist-focus":      "has_meta AND focus_at IS NULL",
     "neighbours":        "aligned_at IS NOT NULL AND neigh_at IS NULL",
     "attrs":             "cap_wd_at IS NOT NULL AND attrs_at IS NULL",
 }
 # ...of which these three are what the gate holds back (pipeline.GATE).
-GATED = ("caption-florence2", "caption-wd-tagger", "artist-focus", "attrs")
+GATED = ("caption-florence2", "caption-wd-tagger", "caption-qwen3-vl", "artist-focus", "attrs")
+# ...and these two work theirs likeliest pixel art first (pipeline.BY_PIXEL),
+# so their index is in that order. Not `attrs`: its runner filters on
+# `variants.not_inherited()` as well and was not measured.
+PIXEL_FIRST = ("caption-florence2", "caption-wd-tagger")
+# ...and these two likeliest scene first (pipeline.BY_SCENE): only the scene
+# model reads a paragraph, and 28.5% of `attrs`' gated backlog is scenes, ~10
+# of its 34 days (docs/measured/captioners.md § 14ht, § 14hu).
+SCENE_FIRST = ("artist-focus", "attrs", "caption-qwen3-vl")
 
-# The gate's two literals, copied here rather than imported: an index predicate
-# is frozen DDL, so `medium.GATE` or `suspects.PASS` moving on its own would
+# The gate's literal, copied here rather than imported: an index predicate
+# is frozen DDL, so `medium.GATE` moving on its own would
 # leave four partial indexes the planner silently stops matching - back to the
 # filter-on-every-row plan, with nothing to notice it. `pad/pg.py` must also
 # stay importable without torch (`pad stats` pays 4s otherwise), and
 # `pad.medium` is not. tests/test_pg_gate.py asserts the two agree, so drift is
 # a test failure and a new Alembic revision rather than a slow stage.
 GATE_CONF = 0.05
-GATE_TIERS = ("train", "kept", "unscored")
 
 
-def gate_sql(conf=GATE_CONF, tiers=GATE_TIERS):
-    return GATE.format(conf=float(conf),
-                       tiers=", ".join(repr(str(t)) for t in tiers))
+def gate_sql(conf=GATE_CONF):
+    return GATE.format(conf=float(conf))
 
 
 def pending(stage, gate=None, live=True):
-    """The WHERE for one stage. `gate` is (medium.GATE, suspects.PASS).
+    """The WHERE for one stage. `gate` is medium.GATE.
 
     Interpolated rather than parameterised: callers splice this into a larger
-    statement (an ORDER BY, a LIMIT, a join) and the two numbers in it are
-    module constants, never anything a user typed.
+    statement (an ORDER BY, a LIMIT, a join) and the number in it is a
+    module constant, never anything a user typed.
     """
     w = [PENDING[stage]]
     if live:
         w.insert(0, LIVE)
     if gate and stage in GATED:
-        w.append(gate_sql(*gate))
+        w.append(gate_sql(gate))
     return " AND ".join(w)
 
 
@@ -379,7 +516,10 @@ def pending(stage, gate=None, live=True):
 # the documented ceiling and a debug tool can live with it.
 TRIGRAM = [
     "CREATE EXTENSION IF NOT EXISTS pg_trgm",
-    "CREATE INDEX IF NOT EXISTS idx_path_trgm ON images USING gin (path gin_trgm_ops)",
+    # live rows only: search is, and over every state it was 7.5 GB for the
+    # 26% of rows anything reads (0024)
+    "CREATE INDEX IF NOT EXISTS idx_path_trgm_live ON images USING gin (path gin_trgm_ops)"
+    " WHERE state = 'live'",
     "CREATE INDEX IF NOT EXISTS idx_cap_text_trgm ON captions USING gin (text gin_trgm_ops)",
     # no length predicate, unlike idx_facts_attr: btree's 2704-byte key limit is
     # what that one is working around and GIN indexes trigrams, not the value.
@@ -398,8 +538,8 @@ def _pend_index(stage, predicate):
     """The partial index for one pending set, gate included where there is one.
 
     The gate has to be *in the predicate* and not merely implied by it. Without
-    it the planner matched the index but re-read `human_medium`, `pix_conf`,
-    `tier` and `arrival_at` off the heap for every row it returned, which is a
+    it the planner matched the index but re-read `human_medium`, `pix_conf`
+    and `arrival_at` off the heap for every row it returned, which is a
     filter that gets more expensive exactly as the backlog drains (§ 14dz).
     """
     w = f"{LIVE} AND {predicate}"
@@ -409,12 +549,31 @@ def _pend_index(stage, predicate):
         # A new name, not the old one rebuilt: the migration then creates this
         # one CONCURRENTLY *before* dropping its predecessor, so the four
         # stages are never a minute without an index, and a build that fails
-        # leaves the old one still serving. Revision 0003.
-        name += "_gated"
-    return f"CREATE INDEX IF NOT EXISTS {name} ON images (id) WHERE {w}"
+        # leaves the old one still serving. Revision 0003; 0013 did the same
+        # again (`_gated` -> `_gate2`) when the tier left the predicate.
+        name += "_gate2"
+    key = "id"
+    if stage in PIXEL_FIRST:
+        # keyed in the order the runner asks for. On (id) the planner read the
+        # whole pending set and top-N sorted it for every chunk: 4.59M rows
+        # and 35M buffer hits to return 2,048, 13.1s a select, which was 20%
+        # of `caption-wd-tagger`'s wall with the card idle behind it (§ 14hq).
+        key, name = "(-pix_conf), id", name + "_px"
+    if stage in SCENE_FIRST:
+        # the same, for `-scene_p, id`: on (id) `attrs` read 3.09M pending
+        # rows to return 512, 9.3s a select (§ 14hu)
+        key, name = "(-scene_p), id", name + "_sc"
+    return f"CREATE INDEX IF NOT EXISTS {name} ON images ({key}) WHERE {w}"
 
 
-INDEXES = [_pend_index(s, p) for s, p in PENDING.items()] + [
+# Stages that left `pipeline.STAGES` but keep their predicate for a manual
+# `--limit n` sample. Nothing stamps them, so a partial index over one only
+# grows with every arrival: these five were 1.39 GB on 2026-10-17, written on
+# every insert, `embed_text`'s with 0 scans (revision 0023; 0020 was the same
+# for `suspects`). A sample run can afford the scan.
+RETIRED = ("caption-florence2", "caption-wd-tagger", "embed-text", "neighbours", "attrs")
+
+INDEXES = [_pend_index(s, p) for s, p in PENDING.items() if s not in RETIRED] + [
     "CREATE INDEX IF NOT EXISTS idx_sha ON images (sha256)",
     "CREATE INDEX IF NOT EXISTS idx_dims ON images (width, height)",
     "CREATE INDEX IF NOT EXISTS idx_pix_sha ON images (pix_sha)",
@@ -441,6 +600,19 @@ INDEXES = [_pend_index(s, p) for s, p in PENDING.items()] + [
     "CREATE INDEX IF NOT EXISTS idx_dupe_rank ON dupe_edges (origin, cos)",
     "CREATE INDEX IF NOT EXISTS idx_member_group ON membership (group_id)",
     "CREATE INDEX IF NOT EXISTS idx_side_meta ON image_side USING gin (meta)",
+    # /label's tally polls these every five answers: 5.5k answered media and
+    # 124k human facts were each a parallel scan of a 16M / 71M-row table,
+    # 1.5s and 0.7s a poll (entry 85's follow-up, § 14gs)
+    "CREATE INDEX IF NOT EXISTS idx_human_medium ON images (human_medium, id)"
+    " WHERE human_medium IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_facts_human ON image_facts (attr, value)"
+    " WHERE source = 'human' AND length(value) <= 200",
+    # ...and every /label sub-deck reads its cards by attr alone, whose values
+    # are JSON up to 8k - outside idx_facts_attr's length bound, so each deck
+    # was a 71M-row scan, ~1s, and the first fetch after a restart walked six
+    # of them. text_pattern_ops for `LIKE 'reask:%'` under en_US collation.
+    "CREATE INDEX IF NOT EXISTS idx_facts_attr_only ON image_facts"
+    " (attr text_pattern_ops)",
 ] + TRIGRAM
 
 
@@ -482,8 +654,35 @@ VECTOR_INDEXES = [
 # sampled panels precomputed; `browse_dash.SAMPLE` is this number.
 DASH_SAMPLE = 20
 MATVIEWS = {
-    "dash_sources": f"SELECT source, count(*) n, max(added_at) last FROM images"
-                    f" WHERE {LIVE} GROUP BY source",
+    # The stage counters ride along on the one live scan this already paid:
+    # `totals()` and `dash_rows`' captioned-per-source were that scan again on
+    # every load of `/`, 1.4-3.4s and 0.9-1.9s (TODO entry 85).
+    "dash_sources": "SELECT source, count(*) n, max(added_at) last,"
+                    " sum(bytes)::bigint bytes, avg(width * height)::float8 area,"
+                    " avg(n_colors)::float8 col,"
+                    " count(*) FILTER (WHERE clean_path IS NOT NULL) cleaned,"
+                    " count(*) FILTER (WHERE clean_path <> path) repaired,"
+                    " count(*) FILTER (WHERE measured_at IS NOT NULL) measured,"
+                    " count(*) FILTER (WHERE embedded_at IS NOT NULL) emb_image,"
+                    " count(*) FILTER (WHERE text_at IS NOT NULL) emb_text,"
+                    " count(*) FILTER (WHERE cap_wd_at IS NOT NULL"
+                    "                  OR cap_florence2_at IS NOT NULL) capped"
+                    f" FROM images WHERE {LIVE} GROUP BY source",
+    # The three shape panels on `/`, off the dashboard's 5% sample by page.
+    # Live they were 0.4-0.7s each over all 16M rows of `images` (entry 85).
+    # Every state, as the panels always counted.
+    "dash_shape": "WITH s AS MATERIALIZED (SELECT width, height, format, pixel_scale"
+                  f" FROM images TABLESAMPLE SYSTEM ({100 / DASH_SAMPLE}))"
+                  " SELECT 'size' k, coalesce(width || 'x' || height, '?') v, count(*) n"
+                  " FROM s GROUP BY 1, 2"
+                  " UNION ALL SELECT 'format', coalesce(format, '?'), count(*) FROM s GROUP BY 1, 2"
+                  " UNION ALL SELECT 'scale', CASE WHEN pixel_scale > 8 THEN '>8'"
+                  " ELSE coalesce(pixel_scale::text, '?') END, count(*) FROM s GROUP BY 1, 2",
+    # per captioner, for /labels and the caption total on `/`: a GROUP BY over
+    # every caption, 1.65s, and the same answer for an hour
+    "dash_captions": "SELECT model, count(*) n, avg(length(text))::float8 len,"
+                     " min(length(text)) mn, max(length(text)) mx"
+                     " FROM captions GROUP BY 1",
     "dash_states":  "SELECT state, reason, count(*) n FROM images GROUP BY state, reason",
     # Hourly and three series, because that is what the dashboard's one
     # time chart draws: what the pipeline did lately. A day bucket cannot
@@ -514,10 +713,11 @@ MATVIEWS = {
     "dash_meta":   "SELECT 'family' k, meta->>'family' v, count(*) n"
                    f" FROM image_side WHERE image_id % {DASH_SAMPLE} = 0"
                    " AND meta->>'family' IS NOT NULL GROUP BY 1, 2"
-                   " UNION ALL SELECT 'author', meta->>'author', count(*)"
-                   f" FROM image_side WHERE image_id % {DASH_SAMPLE} = 0"
-                   " AND meta->>'author' IS NOT NULL"
-                   " AND meta->>'author' <> '[deleted]' GROUP BY 1, 2",
+                   # the resolved key, which is what `?author=` filters on;
+                   # a game is not an author, so only people are counted
+                   " UNION ALL SELECT 'author', author, count(*)"
+                   f" FROM image_author WHERE image_id % {DASH_SAMPLE} = 0"
+                   " AND kind = 'person' GROUP BY 1, 2",
     # sampled for a harder reason: unsampled this is a LATERAL over every
     # stored palette, 11.0M rows and 56.8s, for a chart of 48 colours.
     "dash_palette": "SELECT j colour, count(*) n FROM image_side s,"
@@ -526,7 +726,9 @@ MATVIEWS = {
                     f" WHERE s.image_id % {DASH_SAMPLE} = 0 GROUP BY 1",
 }
 # CONCURRENTLY needs a unique index on the view, or it refuses to refresh.
-MATVIEW_KEYS = {"dash_sources": "(source)", "dash_states": "(state, reason)",
+MATVIEW_KEYS = {"dash_sources": "(source)", "dash_captions": "(model)",
+                "dash_shape": "(k, v)",
+                "dash_states": "(state, reason)",
                 "dash_timeline": "(kind, d)", "dash_facts": "(attr, vkey, source)",
                 "dash_tags": "(kind, tag)", "dash_meta": "(k, v)",
                 "dash_palette": "(colour)"}
@@ -597,8 +799,10 @@ VIEWS = {
     # actually want provenance.
     #
     # Named `content_tags` and not `image_tags` because the latter is a table
-    # now - wd-tagger's 14.2M rows, § 3 - and this is the union of it with the
-    # facets. It is built on `image_facets`, so an inherited facet is a tag
+    # now - tags as rows, the noun head's and the retired wd-tagger's, § 3 - and this is the union of it with the
+    # facets. A table and not an unnest of the caption's list: `tag = ?` does
+    # not push through an unnest, so that arm was a seq scan of `captions`
+    # against an index-only scan of `idx_tag` (§ 14ih). It is built on `image_facets`, so an inherited facet is a tag
     # here for free.
     "content_tags":
         "SELECT image_id, 'tag' AS kind, tag FROM image_tags"
@@ -636,10 +840,49 @@ FACT = ("INSERT INTO image_facts (image_id, attr, source, value, conf, at)"
 # snapshot somebody's answer was given against (`suspects.draw`).
 FACT_KEEP = FACT[:FACT.index(" DO UPDATE")] + " DO NOTHING"
 
-# ...and one for a tag. Tags are not facts: a fact is one value per triple and
-# a tag set is 19.1 of them, so they collide on that key (§ 3).
-TAG = ("INSERT INTO image_tags (image_id, tag, source, at) VALUES (?,?,?,?)"
-       " ON CONFLICT (image_id, tag, source) DO UPDATE SET at = EXCLUDED.at")
+
+def deal(db, attr, cards, rng, keep=True):
+    """Write `cards`, [(image_id, source, value)], as `attr` facts in a fresh
+    `rng` permutation (the conf the deck serves them by) and commit. Returns
+    the rows written. `keep=False` re-deals over an existing card."""
+    import json
+
+    from .db import utcnow
+    if not cards:       # psycopg's rowcount for an empty executemany is -1
+        return 0
+    now, order = utcnow(), rng.permutation(len(cards))
+    n = db.executemany(FACT_KEEP if keep else FACT,
+                       [(int(i), attr, src, json.dumps(v), float(o), now)
+                        for o, (i, src, v) in zip(order, cards)]).rowcount
+    db.commit()
+    return n
+
+
+def draw(col):
+    """A fixed pseudo-random order over ids, as SQL: the /label draw. A cut on
+    it (`< k`) is a uniform slice that stays put between page loads, which
+    `random()` is not. `draw_key` is the same order in Python."""
+    return f"({col} * 2654435761) % 1000003"
+
+
+def draw_key(i):
+    return (i * 2654435761) % 1000003
+
+
+def random_ids(n):
+    """A CTE `p(id)` of `n` uniform draws over the id range. Joined on the
+    primary key it is 7ms, where `ORDER BY random()` over 4.75M rows is 6.5s;
+    every id equally likely makes the surviving rows uniform over whatever
+    the join keeps."""
+    return (f"WITH p AS (SELECT DISTINCT (random() * (SELECT max(id) FROM images))"
+            f"::bigint id FROM generate_series(1, {int(n)}))")
+
+# ...and one for a caption: one text per (image, model), the newest wins. Five
+# writers spelled it out and the one in /label left the conflict clause off, so
+# a typed subject on a re-asked card was a UniqueViolation.
+CAPTION = ("INSERT INTO captions (image_id, model, text, created_at) VALUES (?,?,?,?)"
+           " ON CONFLICT (image_id, model) DO UPDATE"
+           " SET text = EXCLUDED.text, created_at = EXCLUDED.created_at")
 
 
 def engine(url=URL, **kw):
@@ -698,7 +941,3 @@ def sync_sequences(conn):
             f'SELECT setval(\'{seq}\', greatest((SELECT coalesce(max("{col}"), 0)'
             f' FROM "{table}"), 1))'))
 
-
-def refresh_matviews(conn):
-    for name in MATVIEWS:
-        conn.execute(sa.text(f"REFRESH MATERIALIZED VIEW CONCURRENTLY {name}"))

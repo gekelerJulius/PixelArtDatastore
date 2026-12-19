@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Snapshot of the store every other day, newest-first retention under a cap,
-# onto the external disk.
+# Daily snapshot of the store onto the external disk: the last 3 days, plus
+# one about a week old and one about two weeks old.
 #
 # pg_dump -Fc rather than the sqlite VACUUM INTO this used to do: the custom
 # format is transactional by construction (one MVCC snapshot, so the pipeline,
@@ -34,14 +34,16 @@ DB="${PAD_PG_DB:-pad}"
 # running out of room, and a backup on the same device as its original is not a
 # backup of the device anyway.
 DIR="${PAD_BACKUP_DIR:-/media/juli/Extern/PixelArtDatastore-backups}"
-CAP_GB="${PAD_BACKUP_CAP_GB:-96}"      # snapshots only; the live db is outside it
-KEEP_MIN=2                              # never prune below this, whatever the cap
 
 # An unmounted external would otherwise get a directory created on the root
 # filesystem and tens of GB written into it - silently, nightly, which is the
-# failure the move was made to avoid.
+# failure the move was made to avoid. The disk is an fstab x-systemd.automount
+# (it had sat unmounted since a reboot, 2026-09-21), so `ls` is what mounts it -
+# stat does not trigger an automount - and a mount point with only autofs on it
+# is a disk that did not come up.
+MNT="$(dirname "$DIR")"
 if [ -z "${PAD_BACKUP_DIR:-}" ] &&
-   [ "$(df --output=target "$(dirname "$DIR")" | tail -1)" = "/" ]; then
+   ! { ls "$MNT" >/dev/null 2>&1 && findmnt -rno FSTYPE -M "$MNT" | grep -qv '^autofs$'; }; then
   echo "$(date -Is) $DIR is not on a mounted disk, skipping"; exit 1
 fi
 mkdir -p "$DIR"
@@ -57,18 +59,24 @@ pg_dump -Fc -Z3 -d "$DB" -f "$RAW.part"
 mv "$RAW.part" "$RAW"
 echo "$(date -Is) wrote $RAW ($(du -h "$RAW" | cut -f1))"
 
-# Prune oldest-first until the directory fits the cap, keeping KEEP_MIN.
+# Retention: the 3 newest catch a failure the next morning; the first snapshot
+# of each of the last 3 weeks (epoch-week buckets) ages into one ~1 and one ~2
+# weeks old, so damage nobody noticed for days still has a restore from before
+# it. Replaced a 96 GB size cap, which at ~50 GB a dump held only 2 (2026-09-23);
+# 6 at most is ~300 GB of a 3.7 TB disk.
 # Ordered by *name*, not mtime: the stamp in the filename is the truth about
 # which snapshot is older, and a test with skewed mtimes had `ls -t` pick the
 # snapshot this run had just written as the oldest thing in the directory.
-while :; do
-  mapfile -t SNAPS < <(ls -1 "$DIR"/"$DB"-*.dump 2>/dev/null | sort)
-  used=$(du -sb "$DIR" | cut -f1)
-  (( ${#SNAPS[@]} <= KEEP_MIN )) && break
-  (( used <= CAP_GB * 1024 ** 3 )) && break
-  old=""                               # oldest that is not the one just written
-  for c in "${SNAPS[@]}"; do [ "$c" = "$RAW" ] || { old=$c; break; }; done
-  [ -n "$old" ] || break
-  echo "$(date -Is) cap ${CAP_GB}G exceeded ($((used / 1024 ** 3))G), removing $old"
-  rm -f "$old"
+mapfile -t SNAPS < <(ls -1 "$DIR"/"$DB"-*.dump 2>/dev/null | sort)
+n=${#SNAPS[@]}
+declare -A keep=() week=()
+# not "${SNAPS[@]: -3}": that is empty, not all, when there are fewer than 3
+for s in "${SNAPS[@]:$(( n > 3 ? n - 3 : 0 ))}"; do keep[$s]=1; done
+now=$(( $(date +%s) / 604800 ))
+for s in "${SNAPS[@]}"; do
+  d=${s##*/"$DB"-}; w=$(( $(date -d "${d%%-*}" +%s) / 604800 ))
+  if (( now - w <= 2 )) && [ -z "${week[$w]:-}" ]; then week[$w]=1; keep[$s]=1; fi
+done
+for s in "${SNAPS[@]}"; do
+  [ -n "${keep[$s]:-}" ] || { echo "$(date -Is) retention, removing $s"; rm -f "$s"; }
 done

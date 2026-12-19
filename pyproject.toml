@@ -1,11 +1,11 @@
 [project]
 name = "pixelartdatastore"
 version = "0.1.0"
-description = "Scrape, clean, embed and caption a pixel art corpus into one SQLite store."
+description = "Scrape, clean, embed and caption a pixel art corpus into one Postgres + pgvector store."
 requires-python = ">=3.12"
 dependencies = [
-    "alembic>=1.16",           # replaces `pad migrate` and db.SCHEMA_VERSION
-    "pgvector>=0.4",           # halfvec + HNSW, the 72% of the store with no index
+    "alembic>=1.16", # replaces `pad migrate` and db.SCHEMA_VERSION
+    "pgvector>=0.4", # halfvec + HNSW, the 72% of the store with no index
     "psycopg[binary]>=3.2",
     "sqlalchemy>=2.0",
     "accelerate>=1.14.0",
@@ -19,7 +19,7 @@ dependencies = [
     "lightgbm>=4",
     "loky>=3.5.6", # util.pool: a reusable pool that heals itself
     "numpy>=2.5.2",
-    "opencv-python-headless>=4.10",  # outliers.noise: 0.29ms a 3x3 median against scipy's 13.8
+    "opencv-python-headless>=4.10", # outliers.noise: 0.29ms a 3x3 median against scipy's 13.8
     "optuna>=4",
     "peft>=0.20.0", # finetune: LoRA over both SigLIP2 towers
     "pillow>=12.3.0",
@@ -29,11 +29,31 @@ dependencies = [
     # hand-rolled versions of these were being
     # rewritten once an experiment
     "scipy>=1.18.1", # clean's KD-tree, groups' union-find
-    "sqlite-vec>=0.1.9",
+    "sqlite-vec>=0.1.9", # probes/medium_{gate,features,kinds}.py only: they read the
+    # retired SQLite file's vec0 tables, and § 4f cites their numbers
     "timm>=1.0.28",
     "torch>=2.13.0",
     "torchvision>=0.28.0",
     "transformers>=5.15.1",
+    "zstandard>=0.23", # viscache: the palette planes are x9.4 smaller, 88 GB not 830
+    "cleanlab>=2.7", # answers.ranked: which medium labels to ask again first
+    "kornia>=0.8.3",
+    "spacy>=3.8",
+    "en-core-web-sm",
+    "nltk>=3.9", # probes: WordNet says which mined caption lemmas are nouns at all
+    "matplotlib>=3.11.2",
+    "sacrebleu>=2.4", # probes: chrF of a stripped caption against an LLM's colour-free rewrite
+    "rapidocr>=3", # entry 126: where an image's text is, on CPU
+    "onnxruntime>=1.20", # rapidocr's runtime
+    "open-clip-torch>=3.3.0",
+    "torchao>=0.18.0",
+    "scikit-image>=0.26.0",
+    "diffusers>=0.41.0",
+    "gguf>=0.19.0",
+    "iris-3b",
+    "omegaconf>=2.3.1",
+    "prdc>=0.2",
+    "numba>=0.68", # edgecol.malis: union-find over 16k links a window, 4 ms a batch of 32
 ]
 
 [project.scripts]
@@ -43,10 +63,25 @@ pad = "pad.cli:main"
 dev = [
     "py-spy>=0.4.2",
     "pytest>=8.4.0",
+    "ruff>=0.17.1",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Tests that need the real image store are marked `store` and skipped without
-# one, so `pytest` passes on a clean checkout: `pytest -m store` runs those.
-markers = ["store: needs the live image store (PAD_STORE)"]
+# The default run is the offline suite: the 13 `store` tests render views
+# against the live corpus and are 7 min (one label deck alone is 225s) beside
+# the offline suite's 50s. `pytest -m store` runs them - a later -m wins.
+addopts = "-m 'not store'"
+markers = ["store: needs the live image store (PAD_PG)"]
+
+[tool.uv.sources]
+en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
+iris-3b = { git = "https://github.com/speridlabs/iris-3b", rev = "13fcf6a4f7fcb36561eac3daa5ad30d0b0a1822e" }
+
+[tool.uv]
+# iris-3b's trainer needs dion (an optimiser from git) and wandb; the model,
+# sampler and text encoder we import need neither, so neither is installed
+override-dependencies = [
+    "dion @ git+https://github.com/microsoft/dion.git@58d38adb5fcd403a116cb16157a5ca824f8538a5 ; sys_platform == 'never'",
+    "wandb ; sys_platform == 'never'",
+]

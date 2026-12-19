@@ -73,7 +73,7 @@ def main(seed=1):
         picks += [(int(ids[r]), float(1 / (1 + np.exp(-s[r]))), f"{lo}-{hi}") for r in take]
         lo = hi
 
-    now = suspects._now()
+    now = dbmod.utcnow()
     db.executemany(pg.FACT, [
         suspects._fact(i, ATTR, json.dumps(
             {"stratum": f"{ATTR}:{band}", "tier": "reject", "p": p, "of": n}),

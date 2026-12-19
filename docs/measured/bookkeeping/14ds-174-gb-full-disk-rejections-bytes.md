@@ -57,3 +57,13 @@ wants the database's size again in free space and leaves a 35 GB WAL that only
 ```bash
 env -u PYTHONPATH .venv/bin/python -m pad purge --tier deterministic review --derived --meta
 ```
+
+### Second pass, 2026-09-22: 1,198.8 GB
+
+Run after entry 77's head77 retire (§ 14en), with the store on Postgres and
+the corpus at 6.16M rows, as `--tier deterministic review --derived --apply`:
+**659,087** deterministic files (487.9 GB), **2,170,451** review files
+(710.5 GB), **81,383** orphaned derived files (0.5 GB). `df` moved 291 GB free
+-> 1.4 TB (92% -> 60%); it counts ~0.1 TB less than purge does because
+`--link`ed originals share an inode and unlinking one name frees nothing while
+a live name still holds it. The whole pass took minutes, not hours.

@@ -4,7 +4,7 @@ from _store import add, scratch
 import numpy as np
 import pytest
 
-from pad import db as dbmod, finetune
+from pad import finetune
 
 
 @pytest.fixture

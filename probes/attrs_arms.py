@@ -114,7 +114,7 @@ def main():
     db = dbmod.connect()
     ids, _, truth, _, _ = bench.evalset(db, 10_000, source="opus")
     rows = {r["id"]: r for r in db.execute(
-        "SELECT id, width, height, n_colors, palette, pixel_scale, meta, artist_text, human_medium"
+        "SELECT id, width, height, n_colors, palette, pixel_scale, meta, artist_text, human_medium, alpha_ratio"
         " FROM images WHERE id IN (%s)" % ",".join(map(str, ids)))}
     keep = [k for k, i in enumerate(ids) if i in rows and bench.subject_words(truth[k])]
     ids, truth = [ids[k] for k in keep], [truth[k] for k in keep]

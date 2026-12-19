@@ -19,7 +19,7 @@ import contextlib
 import json
 import os
 
-from .db import STORE, commit_retry
+from .db import STORE, _sql, commit_retry
 
 # Two tiers, because they differ in what is worth keeping, not in how they are
 # deleted. DETERMINISTIC rejections are a rule about the file itself (it is
@@ -27,45 +27,131 @@ from .db import STORE, commit_retry
 # the answer costs nothing and nothing downstream wants the pixels. REVIEW
 # rejections are a model's or a person's judgement, so they keep their vector
 # in `emb_image` as a training negative and their url in `meta`.
+# `manual_review` is not in the purgable half: measured 2026-10-09 on 200 rows
+# of the tier, only 13.5% [0.091, 0.190] of its urls serve the row's own bytes,
+# and 80% of the tier is a sheet cell cut by the cutter deleted in b36f521,
+# which no page leads back to (0/157 [0.000, 0.023]) - its file is the only
+# copy, so a purge there is not reversible (§ 14hk).
 DETERMINISTIC = ("blank%", "too small%", "placeholder%", "unreadable:%",
-                 "duplicate%", "unsplit%", "source:%",
+                 "duplicate%", "unsplit%", "source:%", "snow:%",
                  "%re-ingested from sprites.npy", "vendor contact sheet%")
-REVIEW = ("manual_review%", "reject_suspect%", "medium:%")
-TIERS = {"deterministic": DETERMINISTIC, "review": REVIEW}
+REVIEW = ("reject_suspect%", "medium:%")
+# The reject stage's retirements were in no tier and held ~880 GB when the disk
+# reached 57 MB free (2026-10-11). Their urls still serve the row's own bytes:
+# pixilart 144/150 = 0.960 [0.915, 0.985], reddit-authors 150/150 [0.976, 1],
+# spriters archives 59/60 = 0.983 [0.911, 1.000] - those three are 98% of the
+# tier's bytes. The file is what a re-scored gate or a new representation would
+# read, so the tier went to a budget (`gb`) at first; the disk reached 0 bytes
+# free again the next day (2026-10-12) and the owner asked for all of it but a
+# sample, which is SAMPLE below.
+GATE = ("reject_gate%",)
+TIERS = {"deterministic": DETERMINISTIC, "review": REVIEW, "gate": GATE}
+# a retirement younger than this keeps its file, so a fresh rule's output can
+# still be looked at (/rejects, a `gate_deck.py --retired` deck) before it goes
+GRACE = "1 day"
+# One unlabelled retired row in this many keeps its file, in every tier: a few
+# thousand bad images to compare against or to learn on (owner, 2026-10-12).
+# Membership is the id, so a second pass keeps the same files and the sample
+# does not shrink by 1/SAMPLE each time the purge runs.
+SAMPLE = 500
+
+# Every image a person has answered a question about. Its file is kept by
+# default: a label outlives the model it was collected for, and a new
+# representation of the same image needs the pixels. By 2026-09-26 the purge had
+# taken the file behind 7,285 of the 7,306 reject positives, so no new vector
+# could be scored against the reject head at all (entry 98).
+LABELLED = ("SELECT image_id FROM verdicts"
+            " UNION SELECT image_id FROM image_facts WHERE source = 'human'"
+            " UNION SELECT id FROM images WHERE human_medium IS NOT NULL"
+            " UNION SELECT a_id FROM pair_verdicts UNION SELECT b_id FROM pair_verdicts"
+            # the /label deck's answers: 280 retired rows had one and nothing above (2026-10-12).
+            # other_id is NULL on a one-image card, and one NULL makes NOT IN keep every row
+            " UNION SELECT image_id FROM answers"
+            " UNION SELECT other_id FROM answers WHERE other_id IS NOT NULL")
 
 # What survives a --meta trim on the deterministic tier. Everything dropped is
 # prose about the *post* (description, tags, collections), which is 4.7 KB per
 # row on the opengameart rows and repeated once per zip member; what is kept is
 # how you find the file again and who made it.
-KEEP = {"url", "page", "post_id", "sub", "id", "title", "author", "license",
+KEEP = {"url", "page", "post_id", "sub", "id", "title", "author", "author_id", "license",
         "created", "score", "sheet_of", "cell"}
 
 
-def files(db, tier, apply=False, report=20_000):
-    """Unlink the image file behind every reject in `tier`. Returns (n, bytes).
+def files(db, tier, apply=False, report=20_000, labelled=False, gb=None, grace=GRACE):
+    """Unlink the image file behind every reject in `tier`, and the `derived/`
+    file `clean` wrote for it. Returns (n, bytes).
 
-    Paths inside a zip (`...zip!member.png`) are not files and are skipped by
-    the same FileNotFoundError that skips an already-purged one. The
+    The derived half was missing until 2026-10-12: `derived()` keeps any file a
+    row names, retired or not, so ~390 GB of derived/ belonged to rows whose
+    original was already purged (1-in-200 id sample). It is named by the row's
+    id, so no live row shares it, and `clean_path` goes back to NULL with it -
+    a restored row is then `clean`-pending rather than a GPU stage's dangling
+    path.
+
+    A LABELLED image keeps its file unless `labelled` says otherwise, and so
+    does one row in SAMPLE. With `gb`
+    the rows come in random order and the pass stops once that much is freed.
+
+    Only a path under STORE is ever unlinked. 232 thousand rows name a file
+    somewhere else on this machine (the seed datasets, the owner's own
+    project), and without this the deterministic tier had removed 11 of
+    /home/juli/Projects/TheKnownWorld/assets' files - "blank", "too small" -
+    of which this store was never the owner (found 2026-10-11).
+
+    An archive member (`<sha1>!member.png`) is a real file the scraper wrote,
+    and goes like any other; a path already gone is skipped. The
     NOT EXISTS guard is belt and braces - `add` drops a rejects row the moment
     that path becomes an image again - but a file deleted out from under a live
     row is the one mistake here that is not reversible.
     """
     n = tot = 0
-    for (path,) in db.execute(
-            "SELECT path FROM images WHERE state <> 'live' AND (" +
-            " OR ".join("reason LIKE ?" for _ in TIERS[tier]) + ")",
-            TIERS[tier]).fetchall():
-        try:
-            sz = os.path.getsize(path)
-        except OSError:
+    der, gone = str(STORE / "derived") + os.sep, []
+    # a named cursor, WITH HOLD so `_unclean`'s commits do not close it: the
+    # fetchall this was held every retired row under STORE at once and was
+    # oom-killed at the scope's 8G every minute for a day (1,362 kills to
+    # 2026-10-18), so the purge freed nothing while the disk filled
+    cur = db.pg.cursor("purge", withhold=True)
+    cur.execute(_sql(
+            "SELECT id, path, clean_path FROM images WHERE state <> 'live' AND starts_with(path, ?)"
+            f" AND coalesce(retired_at, '-infinity') < now() - interval '{grace}'"
+            f" AND id % {SAMPLE} <> 0"
+            # a dealt card nobody has answered yet: 9,248 medium cards sat on
+            # retired rows whose derived file is all the deck has left to show
+            " AND id NOT IN (SELECT image_id FROM image_facts WHERE attr LIKE '%:card')" +
+            ("" if labelled else f" AND id NOT IN ({LABELLED})") + " AND (" +
+            " OR ".join("reason LIKE ?" for _ in TIERS[tier]) + ")" +
+            (" ORDER BY random()" if gb else ""), True),
+            (str(STORE) + os.sep, *TIERS[tier]))
+    for id_, path, clean in cur:
+        if gb and tot >= gb * 2**30:
+            break
+        mine = clean and clean != path and clean.startswith(der)
+        sz = 0
+        for p in (path, clean) if mine else (path,):
+            try:
+                sz += os.path.getsize(p)
+            except OSError:
+                continue
+            if apply:
+                os.remove(p)
+        if mine and apply:
+            gone.append((id_,))
+            if len(gone) >= report:
+                _unclean(db, gone)
+                gone = []
+        if not sz:
             continue
-        if apply:
-            os.remove(path)
         n, tot = n + 1, tot + sz
         if n % report == 0:
-            print(f"  {n:,} files, {tot / 2**30:.1f} GB", flush=True)
+            print(f"  {n:,} rows, {tot / 2**30:.1f} GB", flush=True)
+    cur.close()
+    _unclean(db, gone)
     return n, tot
 
+
+def _unclean(db, ids):
+    commit_retry(db, lambda: db.executemany(
+        "UPDATE images SET clean_path = NULL WHERE id = ? AND state <> 'live'", ids))
 
 def derived(db, apply=False, report=200_000):
     """Drop `derived/*.png` that no live `clean_path` names. Returns (n, bytes).
@@ -319,4 +405,107 @@ def links(db, apply=False, report=20_000):
             n, tot = n + 1, tot + st.st_size
             if n % report == 0:
                 print(f"  {n:,} files, {tot / 2**30:.1f} GB", flush=True)
+    return n, tot
+
+
+def _write(path, blob):
+    """Put bytes back at a path that is gone, never over one that exists."""
+    if os.path.exists(path):
+        return 0
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "wb") as f:
+        f.write(blob)
+    os.replace(path + ".tmp", path)
+    return len(blob)
+
+
+def _download(job):
+    """Worker: {sha256: bytes} for one url, an archive's members included."""
+    import hashlib
+    import io
+    import zipfile
+
+    from . import scrape
+
+    url, page = job
+    try:
+        blob = scrape.get(url, referer=page, accept=scrape.IMAGE_ACCEPT, timeout=30, retries=2)
+    except Exception as e:
+        return url, {}, e
+    blobs = [blob]
+    if zipfile.is_zipfile(io.BytesIO(blob)):
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            blobs = [b for _, b in scrape._zip_images(zf)]
+    return url, {hashlib.sha256(b).hexdigest(): b for b in blobs}, None
+
+
+def refetch(db, workers=8, report=500):
+    """Download the purged file of every LABELLED image back to its own path.
+    Returns (n, bytes).
+
+    Only bytes whose sha256 equals the row's are written, so a url that now
+    serves something else writes nothing; no row is touched. Two routes:
+
+    * a harvested file is named `<sha1(url)>.<ext>` or `<sha1(url)>!<member>`
+      (scrape.harvest), so the url is found by hashing `seen`'s landed urls;
+      one archive is fetched once for all its members;
+    * `hf:opengameart` came out of the HF dataset's zips, which huggingface_hub
+      keeps in its cache, and is re-extracted from them.
+
+    Sheet cells (`sheets/`) are not reachable: the cutter that wrote them was
+    deleted with the concept (b36f521), and a re-cut is not byte-identical.
+    """
+    import hashlib
+    import re
+    import zipfile
+
+    from . import scrape
+    from .util import tmap
+
+    rows = [r for r in db.execute(
+        "SELECT i.path, i.sha256, i.source, s.meta->>'page' page FROM images i"
+        " LEFT JOIN image_side s ON s.image_id = i.id"
+        f" WHERE i.id IN ({LABELLED})").fetchall() if not os.path.exists(r["path"])]
+    print(f"refetch: {len(rows):,} labelled images have no file", flush=True)
+    n = tot = 0
+
+    oga = {r["path"]: r["sha256"] for r in rows if r["source"] == "hf:opengameart"}
+    if oga:
+        from huggingface_hub import hf_hub_download, list_repo_files
+        repo = "nyuuzyou/OpenGameArt-Mixed-Licenses"
+        for f in sorted(f for f in list_repo_files(repo, repo_type="dataset")
+                        if f.startswith("2D_Art") and f.endswith(".zip")):
+            with zipfile.ZipFile(hf_hub_download(repo, f, repo_type="dataset")) as zf:
+                for name, blob in scrape._zip_images(zf):
+                    # scrape._ingest_bytes' naming, so the path is the row's
+                    p = str(scrape.DATA / "oga" / re.sub(r"[^\w.!-]+", "_", name)[-120:])
+                    if oga.get(p) == hashlib.sha256(blob).hexdigest():
+                        b = _write(p, blob)
+                        n, tot = n + bool(b), tot + b
+            print(f"  {f}: {n:,} files, {tot / 2**20:.0f} MB", flush=True)
+
+    stem = re.compile(r"^([0-9a-f]{40})[.!]")
+    want = {}                                 # sha1(url) -> [row]
+    for r in rows:
+        m = stem.match(os.path.basename(r["path"]))
+        if m and r["source"] != "hf:opengameart":
+            want.setdefault(m.group(1), []).append(r)
+    urls = {}
+    for (u,) in db.execute("SELECT url FROM seen WHERE image_id IS NOT NULL AND source = ANY(?)",
+                           (list({r["source"] for v in want.values() for r in v}),)):
+        h = hashlib.sha1(u.encode()).hexdigest()
+        if h in want:
+            urls[u] = want[h]
+    print(f"refetch: {len(urls):,} urls for {sum(map(len, urls.values())):,} of"
+          f" {sum(map(len, want.values())):,} harvested files", flush=True)
+    done = fail = 0
+    for url, got, err in tmap(_download, [(u, v[0]["page"]) for u, v in urls.items()], workers):
+        done += 1
+        fail += err is not None
+        for r in urls[url]:
+            if r["sha256"] in got:
+                b = _write(r["path"], got[r["sha256"]])
+                n, tot = n + bool(b), tot + b
+        if done % report == 0:
+            print(f"  {done:,}/{len(urls):,} urls, {fail:,} failed, {n:,} files", flush=True)
     return n, tot

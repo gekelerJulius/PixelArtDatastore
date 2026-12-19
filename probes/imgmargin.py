@@ -29,7 +29,6 @@ def vectors(paths, model, batch=32):
 
 
 def main(models="siglip2,pixel_img", n=150, bg=20000):
-    import torch
     d = dbmod.connect()
     fam = {}
     for v, i, p in d.execute(

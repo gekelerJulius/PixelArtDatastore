@@ -32,9 +32,9 @@ included; conf = its probability). The deck is `medium:card`, answered at
 /label?q=medium into `images.human_medium` - the column `labels` reads, so an
 answer is the next round's training data with no copy.
 """
+import datetime
 import json
 import re
-import datetime
 import time
 from collections import Counter
 
@@ -42,8 +42,10 @@ import numpy as np
 
 from . import db as dbmod
 from . import dupes, notpix, pg, suspects
+from .db import utcnow
 
 PIX, KIND, CARD = "medium:pixel", "medium:kind", "medium:card"
+RETIRED = "medium:gate_retired"     # retire_gate's own mark; see there
 MODELS = dbmod.STORE / "medium_models"
 LOCK = dbmod.STORE / "medium_round.lock"
 PIXEL = "pixel art"
@@ -56,7 +58,39 @@ PIXEL = "pixel art"
 # train the kind head - `fold` only reads them one-dimensionally.
 NOTPIX = "not pixel art"
 BORDER = "borderline"
-VALUES = [PIXEL, NOTPIX, BORDER]
+# Clear pixel art, split out of PIXEL (owner, 2026-09-29): most of the second
+# gate cohort's "pixel art" were pixelated digital drawings at the edge of the
+# medium, and losing those to the gate is fine. So `fold` reads TRUE as PIXEL
+# everywhere, and only `gate_loss` tells them apart (TRUE_SINCE).
+TRUE = "true pixel art"
+TRUE_SINCE = datetime.datetime(2026, 9, 29, 12, 45, tzinfo=datetime.timezone.utc)   # the button shipped
+VALUES = [TRUE, PIXEL, NOTPIX, BORDER]
+# The answers are one axis of pixel-art-ness (owner, 2026-09-29), and
+# everything else - the old kinds, `unclear` - sits at 0 as `fold` reads it.
+# Borderline sits at 0 too: it was 1/3 until the split deck showed the owner
+# putting PvZ paintings and 3D renders there (§ 14fq), and the owner ruled it
+# the same as not pixel art for training - retired, never a positive, the
+# value kept only as a tag for later. A "pixel art" given before TRUE_SINCE is scored 2/3 like a
+# new one: that card had no stronger answer, and the owner's pixel art then
+# included a looser "raster game asset" (the third blind sample,
+# docs/measured/bookkeeping.md § 14fp). `pad reask --deal medium --split` asks
+# those again so the ones that are true pixel art can move up.
+SCORE = {TRUE: 1.0, PIXEL: 2 / 3}
+# A 3-5 on the taste card is a medium answer too (owner, 2026-09-29): that card
+# has its own "not pixel art" key, so a score on it says the drawing is pixel
+# art, and a 4 or 5 says clearly so. A floor under the medium answers, never a
+# vote against them. 1 and 2 say nothing about the medium - a 1 is a reject.
+# Bulk scores are left out as every trainer leaves them out (`answers.NOT_BULK`).
+# `fit` does not train on these (§ 14fq).
+PREF = {"3": PIXEL, "4": TRUE, "5": TRUE}
+
+
+def pref_medium(db):
+    """{image_id: TRUE or PIXEL} from the owner's 3-5 taste scores."""
+    from . import answers
+    return {i: PREF[v] for i, v in db.execute(
+        "SELECT image_id, value FROM image_facts WHERE attr = 'pref' AND value = ANY(?)"
+        " AND " + answers.NOT_BULK, (list(PREF),))}
 
 
 def fold(k):
@@ -68,7 +102,7 @@ def fold(k):
     different question's answers; `BORDER` is a distinct value for that reason
     and starts empty.
     """
-    return k if k in (PIXEL, BORDER) else NOTPIX
+    return PIXEL if k == TRUE else k if k in (PIXEL, BORDER) else NOTPIX
 DECKS = ("reject_suspect", "reject_suspect:holdout", "reject_suspect:again")
 # `image_facts.source` for everything this module writes. The model is named in
 # `value` (the round) where it matters; the source says which instrument.
@@ -92,7 +126,9 @@ _LOADED = {}
 # against 24 on 2026-09-14: kind balanced accuracy 0.708 -> 0.721, paired 95%
 # [-0.002, +0.034]; P(pixel art) unmoved within [-0.0004, +0.0011] AUC. The
 # file scalars (stats, clean, aa, dither, sheet, format) bought neither head
-# anything on top, so they stay out (docs/measured/embedder.md § 4g).
+# anything on top, so they stay out (docs/measured/embedder.md § 4g) - and on
+# held-out sources too, once a retired row's missing columns stop naming its
+# label: pixilart +0.0015 [-0.010, +0.014] (§ 14fa).
 EXTRA_PROMPTS = [
     "a pixel art character sprite on a transparent background", "a pixel art icon",
     "a pixel art animation frame", "an isometric pixel art building", "a 16-bit game screenshot",
@@ -119,13 +155,14 @@ def prompts():
     return list(dict.fromkeys(notpix.PIXEL + notpix.NOT_PIXEL + means + EXTRA_PROMPTS))
 
 
-def labels(db):
+def labels(db, pref=True):
     """{image_id: (1 pixel art / 0 not, kind or None)} from a person's answers.
 
     Weakest first, each later source overriding: a suspects keep says pixel
-    art only by default - `p` was one keystroke away - and `human_medium`
-    names the kind outright. `fold` reads it one-dimensionally, and the
-    boundary band removes the image rather than voting: it is neither class.
+    art only by default - `p` was one keystroke away - a 3-5 taste score says
+    it outright but answers another question (`PREF`), and `human_medium`
+    names the kind outright. `fold` reads it one-dimensionally, and a
+    borderline answer is a not-pixel-art row (owner, 2026-09-29, `SCORE`).
     """
     got = {}
     for i, in db.execute("SELECT image_id FROM verdicts WHERE model = ANY(?)"
@@ -135,14 +172,57 @@ def labels(db):
         got[i] = (int(ok), None)
     for i, in db.execute("SELECT image_id FROM verdicts WHERE model LIKE '%:notpix'"):
         got[i] = (0, None)
+    for i in pref_medium(db) if pref else ():
+        got[i] = (1, None)
+    # A re-ask on the 1-D card resolves "3d render" to "not pixel art", which
+    # agrees with it and drops the kind: the answer log still has the kind.
+    kinds = dict(db.execute(
+        "SELECT DISTINCT ON (a.image_id) a.image_id, a.value FROM answers a"
+        " JOIN images i ON i.id = a.image_id AND i.human_medium = ?"
+        " WHERE a.task = 'medium' AND a.value <> ALL(?) ORDER BY a.image_id, a.at DESC, a.id DESC",
+        (NOTPIX, [NOTPIX, TRUE, PIXEL, BORDER, "unclear"])).fetchall())
     for i, k in db.execute("SELECT id, human_medium FROM images WHERE human_medium IS NOT NULL"):
+        k = kinds.get(i, k)
         # the raw nine-value answer stays the kind head's label; only the
         # binary half is folded, so the vocabulary change costs no training row
-        if fold(k) == BORDER:
-            got.pop(i, None)
-        else:
-            got[i] = (int(k == PIXEL), k)
+        got[i] = (int(fold(k) == PIXEL), k)
     return got
+
+
+def soft_pixel(db):
+    """{image_id: weighted share of 'pixel art' among its medium answers} from
+    the answer log (entry 100), the newest answer weighing twice the oldest.
+    A borderline answer counts against, as `labels` counts it."""
+    from . import answers
+    out = {}
+    for i, sh in answers.soft(db, "medium").items():
+        pix = sh.get(PIXEL, 0.0) + sh.get(TRUE, 0.0)
+        other = sum(w for k, w in sh.items() if fold(k) != PIXEL)
+        if pix + other:
+            out[i] = pix / (pix + other)
+    return out
+
+
+def split_ids(db):
+    """Images that resolve to a plain "pixel art" answered only before
+    TRUE_SINCE, whose file a card can still show: the re-ask that splits them
+    into true pixel art and the edge of the medium. Retired ones included - a
+    gate-retired image a person now calls true pixel art is restored by it."""
+    from . import answers
+    return [i for i, path, clean in db.execute(
+        "SELECT i.id, i.path, i.clean_path FROM images i WHERE i.human_medium = ?"
+        " AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.image_id = i.id"
+        "   AND a.task = 'medium' AND a.at >= ?) ORDER BY md5(i.id::text)",
+        (PIXEL, TRUE_SINCE)) if answers._served(path, clean)]
+
+
+def soft_rows(X, y, s):
+    """(X, y, weight) with each row whose share `s` is strictly between 0 and 1
+    split in two - a positive weighted s and a negative weighted 1-s - which is
+    how a classifier that takes a sample weight trains on a soft label."""
+    mix = (s > 0) & (s < 1)
+    return (np.vstack([X, X[mix]]), np.r_[np.where(mix, 1, y), np.zeros(mix.sum(), int)],
+            np.r_[np.where(mix, s, 1.0), 1 - s[mix]])
 
 
 def _x(m, V):
@@ -168,12 +248,27 @@ def _pix_head():
     return lgb.LGBMClassifier(**suspects.LGBM)
 
 
-def fit(db, report=True):
+def fit(db, report=True, soft=False):
     """A frozen round as plain JSON: the booster as LightGBM text, the kind
-    head as numbers, and the prompt vectors, so scoring never loads a tower."""
+    head as numbers, and the prompt vectors, so scoring never loads a tower.
+
+    `soft` trains the pixel head on the answer log's weighted share where an
+    image was asked more than once (owner, 2026-09-27); the kind head takes
+    the resolved answer. Off by default: paired against hard labels it tied,
+    +0.0043 [-0.0082, +0.0161] log loss on 208 re-asked rows (§ 14fn,
+    `probes/soft_medium.py`)."""
     from . import embed
 
-    lab = labels(db)
+    # Not the taste card's 3-5s: paired on the medium card's own answers they
+    # ranked no better, AUC -0.0010 [-0.0061, +0.0042], and cost +0.0146
+    # [+0.0100, +0.0191] log loss by tilting the prior (probes/pref_medium.py,
+    # § 14fq). They still keep an image from the gate (`retire_gate`).
+    # Borderline trains as the 0 `labels` reads it as. Left out on 2026-09-29,
+    # when as a 0 it cost AUC -0.0117 [-0.0224, -0.0009]; with the split deck
+    # answered it ties, +0.0011 [-0.0074, +0.0092] - a bound a ninth of the
+    # refit's +0.081 over v4 - and wins log loss -0.0188 [-0.0226, -0.0150]
+    # on 3,255 answers since v4 (probes/border_medium.py, § 14fq).
+    lab = labels(db, pref=False)
     vec = suspects.vectors(db, list(lab))
     ids = [i for i in sorted(lab) if i in vec]
     print(f"  {len(ids):,} answered images with a vector ({len(lab) - len(ids)} without)", flush=True)
@@ -186,10 +281,15 @@ def fit(db, report=True):
     # NOTPIX and `unclear` are answers to the 1-D card, not kinds: they became
     # `human_medium` values on 2026-09-21 and MIN_KIND then let them in as two
     # catch-all classes, which cost the kind head 0.674 -> 0.467 balanced
-    # accuracy in one round (screenshot 43/140, vector 19/76).
-    counts = Counter(str(k) for k in kind if k not in ("", PIXEL, NOTPIX, "unclear"))
+    # accuracy in one round (screenshot 43/140, vector 19/76). BORDER is the
+    # same kind of answer and arrived after v4 was frozen: at the next round
+    # its 777 rows would have been an eighth class, and `caption` opens with
+    # this head's word (probes/kind_strata.py, § 14iv).
+    counts = Counter(str(k) for k in kind if k not in ("", TRUE, PIXEL, NOTPIX, BORDER, "unclear"))
     rows = np.isin(kind, [k for k, n in counts.items() if n >= MIN_KIND])
-    pix = _pix_head().fit(X, y)
+    sp = soft_pixel(db) if soft else {}
+    Xs, ys, ws = soft_rows(X, y, np.array([sp.get(i, y[k]) for k, i in enumerate(ids)], float))
+    pix = _pix_head().fit(Xs, ys, sample_weight=ws)
     head = _kind_head().fit(X[rows], kind[rows])
     sc, lr = head[0], head[-1]
     m = {"prompts": m["prompts"], "text": m["text"].tolist(),
@@ -301,13 +401,11 @@ def score(db, m, name, ids, chunk=20_000):
     `notpix.FLOOR`, the attrs deck's gate, `/label?q=notpix`'s order, dither's
     stipple footprint, and generation.md.
     """
-    for k in range(0, len(ids), chunk):
-        got = suspects.fetch(db, ids[k:k + chunk])
-        part = [i for i in ids[k:k + chunk] if i in got]
+    for done, part, V, gone in suspects.chunks(db, ids, chunk):
         if part:
-            p, q, zs = predict(m, np.stack([got[i] for i in part]))
+            p, q, zs = predict(m, V)
             kinds, conf = top(m, p, q)
-            now = datetime.datetime.now(datetime.UTC)
+            now = utcnow()
             db.executemany(
                 pg.FACT,
                 [(i, PIX, SOURCE, name, float(a), now) for i, a in zip(part, p)]
@@ -326,10 +424,14 @@ def score(db, m, name, ids, chunk=20_000):
             db.executemany(
                 "UPDATE images SET pix_conf=?, medium_at=? WHERE id=?",
                 [(float(a), now, i) for i, a in zip(part, p)])
-            db.commit()
         else:
             p, q = np.empty(0), np.empty((0, len(m["kinds"])))
-        yield min(k + chunk, len(ids)), len(ids), part, p, q
+        if gone:
+            # stamped embedded with no vector: back to `embed-image`, or the
+            # row pends here forever (bg.scene_write's rule)
+            db.execute("UPDATE images SET embedded_at = NULL WHERE id = ANY(?)", (gone,))
+        db.commit()
+        yield done, len(ids), part, p, q
 
 
 def run(db, limit=None):
@@ -338,10 +440,8 @@ def run(db, limit=None):
     done = models()
     if not done:
         return
-    rows = db.execute(
-        f"SELECT id FROM images i WHERE {pg.pending('medium')}"
-        f" ORDER BY {dupes.last()}"
-        + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
+    rows = db.execute(dupes.first(
+        "SELECT id FROM images i", pg.pending("medium"), limit)).fetchall()
     for d, t, *_ in score(db, load(done[-1]), done[-1], [r[0] for r in rows]):
         yield d, t
 
@@ -407,12 +507,10 @@ def deal(db, m, name, ids, p, q, seed=None):
     strata.append((f"{name}:random", rows, RANDOM_CARDS))
     picks = suspects._pick(strata, rng, family)
     kinds, _ = top(m, p, q)
-    now, order = datetime.datetime.now(datetime.UTC), rng.permutation(len(picks))
-    added = suspects._insert(db, [
-        (int(ids[r]), CARD, json.dumps({"stratum": s, "p": w, "model": name,
-                                        "pix": float(p[r]), "kind": str(kinds[r])}),
-         float(k), "siglip2", now)
-        for k, (r, (s, w)) in zip(order, picks.items())])
+    added = pg.deal(db, CARD, [
+        (ids[r], "probe:siglip2", {"stratum": s, "p": w, "model": name,
+                                   "pix": float(p[r]), "kind": str(kinds[r])})
+        for r, (s, w) in picks.items()], rng)
     print(f"{name}: {added} cards dealt from {len(rows):,} unanswered images")
     return added
 
@@ -429,7 +527,7 @@ def tally(db):
         c = json.loads(v)
         s = by.setdefault(c["stratum"].split(":", 1)[1], [0, 0, 0])
         s[0] += 1
-        s[1] += hm != PIXEL
+        s[1] += fold(hm) != PIXEL
         s[2] += hm == c["kind"]
     return [(k, *v) for k, v in sorted(by.items())]
 
@@ -495,17 +593,42 @@ def deal_gate(db, n=GATE_CARDS, seed=0, cut=None, floor=None):
     pick = rng.choice(pool, min(n, len(pool)), replace=False) if pool else []
     p = dict(db.execute("SELECT image_id, conf FROM image_facts WHERE attr = ?"
                         " AND image_id = ANY(?)", (PIX, [int(i) for i in pick])))
-    now = datetime.datetime.now(datetime.UTC)
-    added = suspects._insert(db, [
-        (int(i), CARD, json.dumps({"stratum": f"{name}:gate", "p": 1.0, "model": name,
-                                   "pix": p.get(int(i)), "kind": "gate",
-                                   "cut": GATE if cut is None else cut,
-                                   "floor": floor}),
-         float(k), "siglip2", now)
-        for k, i in zip(rng.permutation(len(pick)), pick)])
+    added = pg.deal(db, CARD, [
+        (i, "probe:siglip2", {"stratum": f"{name}:gate", "p": 1.0, "model": name,
+                              "pix": p.get(int(i)), "kind": "gate",
+                              "cut": GATE if cut is None else cut, "floor": floor})
+        for i in pick], rng)
     print(f"{name}: {added} gate cards from {len(pool):,} held-back images"
           f" below p={GATE if cut is None else cut}"
           + ("" if floor is None else f" and at or above p={floor}"))
+    return added
+
+
+def deal_random(db, n=200, seed=1):
+    """Uniform cards over live embedded images no person has answered: the
+    `:random` stratum `_pixpop` reads, dealt fresh (TODO entry 76) because the
+    older ones predate `borderline` and so overstate the pixel art denominator.
+    Every unanswered card is reshuffled with them, so a half-answered session
+    covers every cohort still waiting."""
+    name = models()[-1]
+    have = {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?", (CARD,))}
+    pool = [i for i, in db.execute(
+        "SELECT id FROM images WHERE state = 'live' AND embedded_at IS NOT NULL"
+        " AND human_medium IS NULL") if i not in have]
+    rng = np.random.default_rng(seed)
+    pick = rng.choice(pool, min(n, len(pool)), replace=False)
+    p = dict(db.execute("SELECT image_id, conf FROM image_facts WHERE attr = ?"
+                        " AND image_id = ANY(?)", (PIX, [int(i) for i in pick])))
+    now = utcnow()
+    added = suspects._insert(db, [
+        (int(i), CARD, json.dumps({"stratum": f"{name}:random", "p": 1.0, "model": name,
+                                   "pix": p.get(int(i)), "kind": "random"}), 0.0, "siglip2", now)
+        for i in pick])
+    db.execute("UPDATE image_facts f SET conf = random() * 10000 FROM images i"
+               " WHERE f.attr = ? AND i.id = f.image_id AND i.human_medium IS NULL",
+               (CARD,))
+    db.commit()
+    print(f"{name}: {added} random cards from {len(pool):,} unanswered live images")
     return added
 
 
@@ -520,12 +643,13 @@ def gate_loss(db, cut=RETIRE):
     pixel art is fifty times commoner.
     """
     pix = {}                                    # the card's score at deal time
-    for v, hm in db.execute(
-            "SELECT p.value, i.human_medium FROM image_facts p"
-            " JOIN images i ON i.id = p.image_id WHERE p.attr = ?", (CARD,)):
+    for v, hm, at in db.execute(
+            "SELECT p.value, i.human_medium, (SELECT max(a.at) FROM answers a"
+            "  WHERE a.image_id = p.image_id AND a.task = 'medium')"
+            " FROM image_facts p JOIN images i ON i.id = p.image_id WHERE p.attr = ?", (CARD,)):
         c = json.loads(v)
         if c["stratum"].endswith(":gate") and hm is not None and c.get("pix") is not None:
-            pix.setdefault(_band(c["pix"]), []).append(fold(hm))
+            pix.setdefault(_band(c["pix"]), []).append(lost_art(hm, at))
     bands, lost, lost_hi = [], 0.0, 0.0
     for lo, hi in zip(EDGES, EDGES[1:]):
         if hi > cut:
@@ -542,6 +666,18 @@ def gate_loss(db, cut=RETIRE):
             lost += k / n * pool
             lost_hi += top * pool
     return bands, lost, lost_hi, _pixpop(db)
+
+
+def lost_art(hm, at):
+    """PIXEL when the gate retiring this answered image loses pixel art the
+    budget caps. Since TRUE_SINCE that is TRUE only: a plain "pixel art" is
+    then the edge of the medium, which the owner is fine to lose. An answer
+    from before it could not say which, so it counts - the loss stays an
+    upper bound. An answer with no log row predates the log: also counted."""
+    k = fold(hm)
+    if k == PIXEL and hm != TRUE and at is not None and at >= TRUE_SINCE:
+        return BORDER
+    return k
 
 
 def _band(p):
@@ -575,6 +711,18 @@ def retire_gate(db, apply=False, cut=RETIRE):
         return bands, lost_hi, share, 0
     from . import ingest
     keep = {i for i, (y, _) in labels(db).items() if y == 1}
+    # `restore` clears the reason, so without this a row someone brought back
+    # is retired again by the next daily pass (run-all.sh's pad-gate) and
+    # `pad restore` stops being the undo. Once retired here is once.
+    keep |= {i for i, in db.execute("SELECT image_id FROM image_facts WHERE attr = ?",
+                                    (RETIRED,))}
+    # ...and a dealt `:gate` card waits for its answer: the daily pass deals
+    # the arrivals it is about to retire, so the bound keeps being measured on
+    # what the scrapers bring now rather than on cards from 2026-09, and the
+    # deck does not serve a retired image (9,073 such cards sat unanswerable).
+    keep |= {i for i, v in db.execute("SELECT image_id, value FROM image_facts WHERE attr = ?",
+                                      (CARD,)) if json.loads(v)["stratum"].endswith(":gate")}
+    why = f"medium:{models()[-1]}:gate p<{cut}, {share:.1%} of pixel art at 95% ub"
     done = 0
     # Every held-back image, not only the ones the deal saw: the bound here is
     # a rate per band against that band's live population, so an image the
@@ -585,10 +733,13 @@ def retire_gate(db, apply=False, cut=RETIRE):
         row = db.execute("SELECT * FROM images WHERE id = ? AND state = 'live'",
                          (i,)).fetchone()
         if row and i not in keep:
-            ingest.retire(db, row, f"medium:{models()[-1]}:gate p<{cut},"
-                                   f" {share:.1%} of pixel art at 95% ub")
+            # batched: a per-row commit is an fsync, hours over 400k rows
+            ingest.retire(db, row, why, commit=False)
+            db.execute(pg.FACT, (i, RETIRED, "medium", why, None, utcnow()))
             done += 1
             if done % 500 == 0:
                 db.commit()
+            if done % 20000 == 0:
+                print(f"  retired {done:,}", flush=True)
     db.commit()
     return bands, lost_hi, share, done

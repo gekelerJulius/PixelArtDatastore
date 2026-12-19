@@ -3,7 +3,26 @@ from _store import add, scratch
 import json
 import os
 
+import pytest
+
 from pad import purge
+
+
+@pytest.fixture(autouse=True)
+def _store(tmp, monkeypatch):
+    monkeypatch.setattr(purge, "STORE", tmp)
+
+
+def test_files_leave_what_is_outside_the_store_and_stop_at_the_budget(tmp, monkeypatch):
+    d = scratch()
+    store = tmp / "store"
+    store.mkdir()
+    monkeypatch.setattr(purge, "STORE", store)
+    theirs = _file(tmp, "owners-project.png")
+    _rejects(d, [(theirs, "blank")] + [(_file(store, f"{k}.png", 2**20), "reject_gate:v5") for k in range(4)])
+    assert purge.files(d, "deterministic", apply=True) == (0, 0) and os.path.exists(theirs)
+    assert purge.files(d, "gate", apply=True, gb=2 / 1024) == (2, 2 * 2**20)
+    assert len(os.listdir(store)) == 2
 
 
 def _rejects(db, rows):
@@ -38,8 +57,33 @@ def test_files_skip_live_paths_and_missing_ones(tmp):
     assert not os.path.exists(gone) and os.path.exists(shared)
     # the row - source, meta, sha - is what makes it reversible, never the file
     assert d.execute("SELECT count(*) FROM images").fetchone()[0] == 4
-    assert purge.files(d, "review", apply=False)[0] == 1   # dry run keeps it
+    assert purge.files(d, "review", apply=False)[0] == 0   # manual_review is never a purge pass (§ 14hk)
     assert os.path.exists(os.path.join(tmp, "judged.png"))
+
+
+def test_files_keep_a_fresh_retirement(tmp):
+    d = scratch()
+    new, old = _file(tmp, "new.png"), _file(tmp, "old.png")
+    _rejects(d, [(new, "blank"), (old, "blank")])
+    d.execute("UPDATE images SET retired_at = now() - interval '2 hours' WHERE path=?", (new,))
+    d.execute("UPDATE images SET retired_at = now() - interval '2 days' WHERE path=?", (old,))
+    d.commit()
+    assert purge.files(d, "deterministic", apply=True)[0] == 1
+    assert os.path.exists(new) and not os.path.exists(old)
+
+
+def test_files_never_purge_manual_review(tmp):
+    """The tier's url is a post page, never the file: 13.5% [0.091, 0.190] of
+    the sampled urls serve the row's own bytes, and 80% of the tier is a sheet
+    cell whose cutter is gone (b36f521, 0/157 [0.000, 0.023]). Its file is the
+    only copy, so a purge there is not reversible (§ 14hk)."""
+    d = scratch()
+    kept = _file(tmp, "review.png")
+    _rejects(d, [(kept, "manual_review: not pixel art"),
+                 (_file(tmp, "sus.png"), "reject_suspect: 0.91")])
+    n, b = purge.files(d, "review", apply=True)
+    assert (n, b) == (1, 1024), (n, b)      # only the suspect
+    assert os.path.exists(kept) and not os.path.exists(os.path.join(tmp, "sus.png"))
 
 
 def test_meta_keeps_the_url_and_only_deterministic_rows(tmp):
@@ -142,3 +186,46 @@ def test_links_shares_an_inode_only_when_the_bytes_match(tmp):
     assert os.stat(liar).st_ino != os.stat(same[0]).st_ino
     assert os.path.getsize(liar) == 2048         # and is untouched
     assert purge.links(d, apply=True)[0] == 0    # idempotent: already one inode
+
+
+def test_files_keep_a_labelled_image_unless_asked(tmp):
+    d = scratch()
+    judged, plain = _file(tmp, "judged.png"), _file(tmp, "plain.png")
+    # a purgable tier: manual_review is never in a purge pass (§ 14hk), so the
+    # LABELLED guard has to be tested on reject_suspect
+    _rejects(d, [(judged, "reject_suspect: 0.91"), (plain, "reject_suspect: 0.87")])
+    d.execute("INSERT INTO verdicts (image_id, model, ok, at) VALUES (1, 'reject_suspect', false, now())")
+    d.commit()
+    assert purge.files(d, "review", apply=True)[0] == 1
+    assert os.path.exists(judged) and not os.path.exists(plain)
+    assert purge.files(d, "review", apply=True, labelled=True)[0] == 1
+    assert not os.path.exists(judged)
+
+
+def test_files_keep_one_row_in_sample_on_every_pass(tmp, monkeypatch):
+    d = scratch()
+    monkeypatch.setattr(purge, "SAMPLE", 2)
+    paths = [_file(tmp, f"{k}.png") for k in range(1, 5)]
+    _rejects(d, [(p, "reject_gate:v5") for p in paths])
+    assert purge.files(d, "gate", apply=True)[0] == 2
+    assert purge.files(d, "gate", apply=True)[0] == 0      # the same two stay
+    assert [os.path.exists(p) for p in paths] == [False, True, False, True]
+
+
+def test_files_take_the_derived_file_and_null_the_row(tmp, monkeypatch):
+    d = scratch()
+    store = tmp / "store"
+    (store / "derived").mkdir(parents=True)
+    monkeypatch.setattr(purge, "STORE", store)
+    orig, der = _file(store, "1.png"), _file(store / "derived", "1.webp", 512)
+    lone = _file(store / "derived", "2.webp", 512)       # its original went in an earlier pass
+    _rejects(d, [(orig, "reject_gate:v5"), (str(store / "2.png"), "reject_gate:v5"),
+                 (_file(store, "3.png"), "reject_gate:v5")])
+    d.execute("UPDATE images SET clean_path = ? WHERE id = 1", (der,))
+    d.execute("UPDATE images SET clean_path = ? WHERE id = 2", (lone,))
+    d.execute("UPDATE images SET clean_path = path, retired_at = now() WHERE id = 3")
+    d.commit()
+    assert purge.files(d, "gate", apply=True) == (2, 1024 + 512 + 512)
+    assert not os.path.exists(der) and not os.path.exists(lone)
+    assert [r[0] for r in d.execute("SELECT clean_path FROM images WHERE id < 3")] == [None, None]
+    assert purge.files(d, "gate", apply=True, grace="0 hours")[0] == 1   # the fresh one, on request

@@ -13,7 +13,7 @@ Superseded as a harness by `pad verify` (TODO entry 25, docs/measured/tag-verifi
 scores from sam3probe.json. Kept as the thing that produced them - re-running
 SAM3 is 21.4s an image and nothing else here loads it.
 """
-import json, os, re, sys, time
+import json, os, sys, time
 import numpy as np, torch
 from PIL import Image
 from transformers import Sam3Processor, Sam3Model

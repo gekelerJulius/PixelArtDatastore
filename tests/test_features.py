@@ -4,7 +4,7 @@ import json
 import numpy as np
 from PIL import Image
 
-from pad.features import BAD_SHA, MAX_PIXELS, extract, pixel_scale, reject
+from pad.features import BAD_SHA, MAX_PIXELS, extract, grid, pixel_scale, reject
 
 
 def test_extract_and_reject(tmp):
@@ -54,3 +54,15 @@ def test_extract_and_reject(tmp):
 
     print("ok")
 
+
+
+def test_grid_found_off_the_corner():
+    """A cropped or padded upscale keeps its grid. The old test tried divisors
+    of gcd(w, h) from (0, 0) only, and 1.2% of lossless live rows it called
+    native were upscales cut a pixel off (docs/measured/pixels-and-sheets.md § 14fk)."""
+    rng = np.random.default_rng(1)
+    art = rng.integers(0, 256, (20, 30, 4), dtype=np.uint8)
+    up = np.kron(art, np.ones((8, 8, 1), np.uint8))
+    assert grid(up) == (8, 0, 0)
+    assert grid(up[3:, 5:]) == (8, 5, 3)
+    assert grid(np.zeros((40, 40, 4), np.uint8)) == (40, 0, 0)   # as before: canvas-bound

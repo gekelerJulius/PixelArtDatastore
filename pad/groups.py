@@ -6,13 +6,13 @@ frames come from the file container, sheet cells from image geometry, and
 variants from embedding similarity below the duplicate threshold.
 """
 import json
-import sqlite3
 
 import numpy as np
 from PIL import Image, ImageDraw
 
 from . import db as _db
 from . import dupes
+from .db import utcnow
 
 MIN_CELLS = 4          # fewer than this is not a sheet, it is a picture
 SIZE_JITTER = 1        # allowed pixel variation in cell size
@@ -336,11 +336,7 @@ def sheetness(db, id_):
     hand-checked images: real sheets sit around 0.04, the wrong splits below
     0.02.
     """
-    try:
-        row = db.execute("SELECT v FROM emb_image WHERE image_id=?",
-                         (id_,)).fetchone()
-    except sqlite3.OperationalError:
-        return None            # a store where nothing has been embedded yet
+    row = db.execute("SELECT v FROM emb_image WHERE image_id=?", (id_,)).fetchone()
     if row is None:
         return None
     v = row[0].to_numpy().astype(np.float32)
@@ -386,7 +382,6 @@ def uncut(db, batch=20_000):
     held 28k cells off 245 different sheets (see the deleted `unsplit`), and
     `idx_side_meta` makes the membership test an index lookup.
     """
-    from .ingest import _now
 
     done = 0
     while True:
@@ -395,7 +390,7 @@ def uncut(db, batch=20_000):
             " WHERE id IN (SELECT i.id FROM images i"
             "   JOIN image_side s ON s.image_id = i.id"
             "   WHERE jsonb_exists(s.meta, 'sheet_of') AND i.state = 'live'"
-            f"  LIMIT {int(batch)})", (UNCUT, _now())).rowcount
+            f"  LIMIT {int(batch)})", (UNCUT, utcnow())).rowcount
         db.commit()
         if not n:
             return done
@@ -436,24 +431,42 @@ def verdict(db, row, a):
     its cells and creating new ids for them, and that re-ingest is the entire
     cost of entry 38. A probe asks this instead and writes nothing.
     """
-    fixed = SOURCE_GRIDS.get(row["source"])
+    g = geometry(a, row["source"])
+    if g != WEAK:
+        return g
+    # a small or one-dimensional lattice is the shape a banner, a comic
+    # strip and a poster collage all make. Geometry cannot rule those
+    # out — ask the embedding what the picture is. No vector (nothing
+    # embedded yet, or `pad split` run on its own): geometry stands,
+    # rather than the row waiting on a stage that may never fill it in.
+    is_bg = _bg_mask(a)
+    grid = _grid(a, is_bg)
+    score = sheetness(db, row["id"])
+    return grid if score is None or score >= SHEETNESS_MIN else SUSPECT
+
+
+# `geometry`'s answer when only the image's vector can decide (see verdict).
+WEAK = "weak"
+
+
+def geometry(a, source=None):
+    """`verdict` without the database: a grid, SUSPECT, 0, or WEAK.
+
+    Everything but the sheetness vote is a function of the pixels, so `clean`
+    answers it from the array it already holds and `split` is left only the
+    weak lattices, which need the vector (clean.run). It was a decode of its
+    own, on one thread of the pipeline parent: 23.2 rows/s against a backlog
+    of 2.65M (2026-09-23).
+    """
+    fixed = SOURCE_GRIDS.get(source)
     if fixed:
         # no geometry, no sheetness vote: the source says what this is.
         return fixed_grid(a, *fixed)
     is_bg = _bg_mask(a)
     grid = _grid(a, is_bg)
-    ok = bool(grid) and _plausible(a, is_bg, grid)
-    if ok and _weak(grid):
-        # a small or one-dimensional lattice is the shape a banner, a comic
-        # strip and a poster collage all make. Geometry cannot rule those
-        # out — ask the embedding what the picture is. No vector (nothing
-        # embedded yet, or `pad split` run on its own): geometry stands,
-        # rather than the row waiting on a stage that may never fill it in.
-        score = sheetness(db, row["id"])
-        ok = score is None or score >= SHEETNESS_MIN
-    if not ok:
+    if not (grid and _plausible(a, is_bg, grid)):
         return SUSPECT if grid else 0
-    return grid
+    return WEAK if _weak(grid) else grid
 
 
 def run(db, limit=None, where="true", redo=False):
@@ -479,18 +492,23 @@ def run(db, limit=None, where="true", redo=False):
             # into a placeholder, and that is what it is for everywhere else.
             "   WHERE s.image_id = i.id AND jsonb_exists(s.meta, 'sheet_of'))"
             if redo else "i.sheet IS NULL")
-    rows = db.execute(
-        "SELECT i.id, i.path, i.clean_path, i.source, i.license FROM images i"
-        f" WHERE {todo} AND i.clean_path IS NOT NULL AND ({where})"
-        f" ORDER BY {dupes.last()}"
-        + (f" LIMIT {int(limit)}" if limit else "")).fetchall()
-    for row in rows:
-        try:
-            a = np.asarray(Image.open(row["clean_path"]).convert("RGBA"))
-        except Exception as e:
-            ingest.unusable(db, row["id"], f"cannot decode: {e}")
+    rows = db.execute(dupes.first(
+        "SELECT i.id, i.path, i.clean_path, i.source, i.license FROM images i",
+        # `state = 'live'`: without it the first rows by id were 2,099 already
+        # `unusable` ones, re-failed and re-retired every chunk, and `split` sat
+        # at 1.81M pending running 0 rows a cycle (2026-09-29).
+        f"i.state = 'live' AND {todo} AND i.clean_path IS NOT NULL AND ({where})",
+        limit)).fetchall()
+    from .util import imap
+    byid = {r["id"]: r for r in rows}
+    for id_, grid, err in imap(_geometry_job, [(r["id"], r["clean_path"], r["source"])
+                                               for r in rows], chunksize=16):
+        row = byid[id_]
+        if err is not None:
+            ingest.unusable(db, id_, f"cannot decode: {err}")
             continue
-        grid = verdict(db, row, a)
+        if grid == WEAK:     # the one answer that needs the vector, and so the db
+            grid = verdict(db, row, np.asarray(Image.open(row["clean_path"]).convert("RGBA")))
         if not isinstance(grid, tuple):
             db.execute("UPDATE images SET sheet=? WHERE id=?", (grid, row["id"]))
             db.commit()
@@ -499,26 +517,13 @@ def run(db, limit=None, where="true", redo=False):
         yield row["id"], record_grid(db, row["id"], grid)
 
 
-def cluster_variants(db, lo=0.80, hi=0.97, table="emb_image"):
-    """Group images similar enough to be related but not similar enough to be
-    duplicates — the same character from another angle, another frame, or in
-    another palette."""
-    from . import dupes      # streaming union-find, see components' docstring
-
-    # a generator, not a list: at lo=0.80 the pair count is far past what fits
-    return dupes.components((a, b) for a, b, s in dupes.semantic(db, table, threshold=lo)
-                            if s < hi)
-
-
-def record(db, clusters, kind):
-    """Write clusters to the groups table and stamp members with the group id."""
-    n = 0
-    for members in clusters.values():
-        gid = db.execute("INSERT INTO groups (kind) VALUES (?) RETURNING id",
-                         (kind,)).fetchone()[0]
-        db.executemany("INSERT INTO membership (image_id, group_id) VALUES (?,?)"
-                       " ON CONFLICT DO NOTHING", [(m, gid) for m in members])
-        n += 1
-    db.commit()
-    return n
-
+def _geometry_job(args):
+    """Pool worker for `run`: (id, geometry, error). The decode and the lattice
+    search were on one thread of the pipeline parent, 23.2 rows/s against a
+    2.65M backlog (2026-09-23); a weak lattice comes back as WEAK for the
+    parent to put to the vector."""
+    id_, path, source = args
+    try:
+        return id_, geometry(np.asarray(Image.open(path).convert("RGBA")), source), None
+    except Exception as e:
+        return id_, None, str(e)

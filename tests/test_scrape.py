@@ -3,16 +3,20 @@
 from _store import scratch
 import io
 import json
-import tempfile
 import time
 import urllib.parse
-from pathlib import Path
 
 import pytest
 from PIL import Image
 
 from pad import scrape
-from pad.db import connect
+
+
+@pytest.fixture(autouse=True)
+def _disk(monkeypatch):
+    # the real store's free space is not this file's input: at 95 GB free (under FLOOR_GB) every harvest test
+    # parked in room() forever. test_nothing_lands_under_the_disk_floor sets its own floor.
+    monkeypatch.setattr(scrape, "FLOOR_GB", 0.0)
 
 
 def png():
@@ -205,7 +209,7 @@ def test_reddit_dump(tmp):
 def test_parallel_harvest(tmp):
     """workers>1 must keep order, keep per-host politeness, and survive errors."""
     import threading
-    from pad import db, ingest, scrape
+    from pad import scrape
 
     hits, lock = [], threading.Lock()
 
@@ -396,3 +400,61 @@ def test_rate_limit_cools_the_host_and_a_crawl_target_waits_it_out(monkeypatch):
             scrape.get("https://t.test/gone", delay=0)
     replies[:] = [403]
     assert scrape.get("https://t.test/b", delay=0) == b"x", "the fifth 403 in a row is waited out"
+
+
+def test_an_s3_denial_is_gone_and_a_host_that_never_answers_is_skipped(monkeypatch, capsys):
+    """The 2026-10-18 stall: deleted ArtStation/Pixilart objects answer S3's
+    403 AccessDenied, which cooled a crawl target forever. That body is an
+    answer about the url; a real refusal past PATIENT_MAX is FAILING, skipped,
+    and probed once per PROBE_EVERY until the host answers again."""
+    import httpx
+
+    replies = []
+
+    def handler(request):
+        code, body = replies.pop(0) if replies else (200, b"x")
+        return httpx.Response(code, content=body)
+
+    monkeypatch.setattr(scrape, "_client", httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(scrape.time, "sleep", lambda *_: None)
+    for name in ("_fails", "_oks", "_strikes", "_refused", "_last", "_refusing", "_failing"):
+        monkeypatch.setattr(scrape, name, {})
+    scrape._oks["t.test"] = scrape.PATIENT_AFTER
+
+    s3 = b'<?xml version="1.0"?>\n<Error><Code>AccessDenied</Code><Message>Access Denied</Message>'
+    replies[:] = [(403, s3)] * (scrape.REFUSED_RUN + 2)
+    for _ in range(scrape.REFUSED_RUN + 2):
+        with pytest.raises(scrape.Gone):
+            scrape.get("https://t.test/deleted", delay=0)
+    assert not scrape._strikes.get("t.test") and scrape._kind(scrape.Gone("u")) in scrape.PERMANENT
+
+    # refusing since before PATIENT_MAX: the next limit gives up instead of waiting
+    scrape._refused["t.test"] = scrape.REFUSED_RUN
+    scrape._refusing["t.test"] = time.time() - scrape.PATIENT_MAX
+    replies[:] = [(403, b"<html>blocked")] * 10
+    with pytest.raises(httpx.HTTPStatusError):
+        scrape.get("https://t.test/a", delay=0)
+    assert "!! FAILING HOST t.test" in capsys.readouterr().out
+    with pytest.raises(scrape.FailingHost):
+        scrape.get("https://t.test/b", delay=0)
+
+    # an hour on, one probe goes through; it answers and the host is back
+    scrape._failing["t.test"] -= scrape.PROBE_EVERY
+    replies[:] = []
+    assert scrape.get("https://t.test/c", delay=0) == b"x"
+    assert "t.test" not in scrape._failing and "answering again" in capsys.readouterr().out
+
+
+def test_nothing_lands_under_the_disk_floor(tmp, monkeypatch, capsys):
+    class Parked(Exception):
+        pass
+
+    def parked(s):
+        raise Parked
+
+    monkeypatch.setattr(scrape, "FLOOR_GB", float("inf"))
+    monkeypatch.setattr(scrape.time, "sleep", parked)
+    monkeypatch.setattr(scrape, "get", lambda url, **kw: pytest.fail("fetched under the floor"))
+    with pytest.raises(Parked):
+        list(scrape.harvest(scratch(), [{"url": "https://x.test/a.png"}], "test", dest=tmp / "d"))
+    assert "under the" in capsys.readouterr().out and not list((tmp / "d").iterdir())

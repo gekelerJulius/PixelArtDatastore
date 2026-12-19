@@ -1,0 +1,60 @@
+# The one model on data v3 (part 37, todo/219), G2-small: about 40M, whole images <= 128 px and windows of larger
+# ones, text from a composed caption through SigLIP2's text tower on half the rows and the image's own vector (LAFITE
+# noise) on the rest (probes/palette/v3_side.py), exact R, G, B palette, a CLEAR pixel. No plan yet.
+[train]
+data = "scratchpad/v3"
+batch = 32
+lr = 3e-4
+betas = [0.9, 0.95]
+wd = 0.05
+clip = 1.0
+ema = 0.999
+warmup = 1000
+rp = 3.0           # t = U^(1/rp): mostly hidden, where a draw starts (A's rp 3)
+pe = 3.0           # the palette hides t^3: known before the pixels
+pp = 2.0           # the plan curve; unused at arch.pk = 0
+plan_drop = 0.1
+decay = 0.0
+sig_drop = 0.1     # text guidance
+sig_noise = 0.5    # LAFITE's perturbation of the image vector, |noise| / |vector|
+taste_drop = 0.1
+text_share = 0.5   # the deploy input; image-vector rows keep the stand-in's coverage
+rej = 0.5          # reject_p cut (the store's 'a person would throw this away' head)
+phase_a = 0.0      # no phases
+pal_joint = 0.0
+front = 0.0        # rows in the draw's first state (one3_pyr3)
+lvw = []
+pal_area = 0.0     # the palette by token alone (pal_area: by pixel, one3_words)
+head_lr = 0.0
+contrast = 0.0     # the contrastive caption term (one3_pyr7c)
+contrast_m = 0.0
+contrast_front = 0.0  # 1: the contrastive term on the first state only (Train.contrast_front)
+crop_text = 0.0
+crop_replay = 0.0
+text = "text"
+pw = []
+self_cond = 0.0    # with arch.soft (one3_pyr7s)
+accum = 0
+sparse = 0.0
+sparse_t = 0.0
+texp = 0.0
+tmix = 0.0
+taste_tilt = 0.0   # the quality anneal: a share of each batch from rows whose own image scores >= taste_cut (Data.tilt)
+taste_cut = 0.0
+words = ""         # the caption cache for arch.words (one3_words); "" the pooled vector
+cap_share = 0.0    # with words: the share of each draw from the captioned rows (one3_words); 0 every row alike
+[train.arch]
+d = 512
+depth = 12
+heads = 8
+w0 = 64
+w1 = 128
+pk = 0             # no plan group
+pyr = []
+pyr_w = []
+pal_w = []
+soft = false        # self-conditioning (one3_pyr7s)
+detail = []
+detail_w = 0
+words = 0           # every word into the trunk (one3_words); 0 off
+wbias = 0.0

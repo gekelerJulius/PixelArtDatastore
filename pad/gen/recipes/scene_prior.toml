@@ -1,0 +1,24 @@
+# Scene prior, caption arm (scratchpad/scene_prior/cap, owner 2026-11-20): scene_prior.sh's env. Its run ended at step
+# 303900, held_nll 3.061, rc_gain_cell_r1 3.09 (the caption is worth 3 nats a cell over a shuffled one).
+[train]
+cond = "cap"
+drop_c = 0.1
+sets = ["scratchpad/plan_prior/cache", "scratchpad/plan_prior/cache_b", "scratchpad/plan_prior/cache_c", "scratchpad/plan_prior/cache_v2"]
+caps = "scratchpad/plan_prior/caps.npz"
+pals = "scratchpad/s64b/pals.npy"
+parts = "scratchpad/s64b/parts_7ae789c9b7.pkl"
+plan_k = "scratchpad/plan_k1024_s64.npy"
+init = "scratchpad/plan_prior/run2/best.pt"
+batch = 64
+lr = 3e-4
+betas = [0.9, 0.95]
+wd = 0.05
+clip = 1.0
+ema = 0.999
+threads = 4
+
+[train.arch]
+d = 256
+layers = 6
+nk = 1024
+pk = 1024

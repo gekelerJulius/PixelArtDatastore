@@ -11,7 +11,6 @@ import json
 import pytest
 
 from pad import attrs
-from pad.db import connect
 
 LONG = ("Been grinding on my roguelike for eight months, solo dev, and the combat"
         " finally feels right. Wishlist it on Steam! Also here is a goblin.")
@@ -21,7 +20,7 @@ def store(meta):
     db = scratch()
     # signed, because `attrs` will not spend 8.4s on a row nobody has
     # checked for a family yet (variants.not_inherited)
-    # has_meta and cap_wd_at are what `artist-focus` pends on (pg.PENDING)
+    # has_meta is what `artist-focus` pends on (pg.PENDING); cap_wd_at was, until todo/143
     add(db, "/a.png", id=1, width=16, height=16, n_colors=4, bytes=10,
         shape_sha="sig", palette="[]", meta=json.dumps(meta),
         has_meta=True, cap_wd_at=NOW)
@@ -195,3 +194,17 @@ def test_raw_text_keeps_each_value_once():
 # declares, and that every enum can answer "not applicable". That half is
 # deleted (redesign § 8) - it had answered 1,991 rows of 6,716,808, and
 # `time_of_day` was "not applicable" on 98% of them. The prompt is in git.
+
+
+def test_the_merge_is_never_shown_a_hand_written_label():
+    """A label is stored as a caption row, and the merge read every caption
+    row: 957 of the 1,000 corpus-set `merged` captions had been handed their
+    own answer (§ 14hu)."""
+    db = store({"title": "x"})
+    db.execute("INSERT INTO captions VALUES (1,'florence2','A white hand.',now())")
+    db.execute("INSERT INTO captions VALUES (1,'gt-corpus','candle; flame',now())")
+    db.commit()
+    row = db.execute("SELECT i.*, s.palette, s.meta, s.artist_text FROM images i"
+                     " LEFT JOIN image_side s ON s.image_id = i.id").fetchone()
+    prompt = attrs.build_prompt(db, row)
+    assert "A white hand." in prompt and "candle; flame" not in prompt

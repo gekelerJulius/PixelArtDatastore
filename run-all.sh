@@ -29,8 +29,14 @@ start() {  # name, MemoryMax, cmd...
   systemctl --user is-active --quiet "$unit.scope" && { echo "$unit already up"; return; }
   setsid bash -c '
     unit=$1 max=$2; shift 2
+    # `auto` is three quarters of what is available at each (re)start, between
+    # 12G and the 64G the fixed wall was: a wall written for an empty 93G box
+    # is no wall on the day a guest holds 60G of it, and the kill it was meant
+    # to contain becomes the machine-wide one. Inside, util.ram_gb() reads this
+    # wall and sizes the pool to it (docs/measured/throughput.md § 14hp).
+    wall() { [ "$max" = auto ] && awk "/MemAvailable/{g=int(\$2/1048576*3/4); print (g>64?64:g<12?12:g) \"G\"}" /proc/meminfo || echo "$max"; }
     until systemd-run --user --scope -u "$unit" --collect \
-        -p MemoryMax="$max" -p MemorySwapMax=0 -p ManagedOOMPreference=omit \
+        -p MemoryMax="$(wall)" -p MemorySwapMax=0 -p ManagedOOMPreference=omit \
         "$@"; do
       rc=$?
       # 128+SIGTERM: stop-all.sh (or a plain systemctl stop) asked for this, so
@@ -81,7 +87,7 @@ start() {  # name, MemoryMax, cmd...
 # GB), and the ceiling below carries the rest.
 export PAD_CLEAN_WORKERS=14 PAD_CLEAN_WORKER_GB=4
 # expandable segments keep the caching allocator from fragmenting VRAM across
-# the embed/caption stages; gpu_busy() already yields the card to anyone else.
+# the embed/caption stages; pipeline.fits() already holds a stage the card has no room for.
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 # The WAL backfill that was here went with the SQLite file (docs/redesign.md).
@@ -89,7 +95,18 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 # snapshot holds dead tuples off vacuum, which is a different problem with a
 # different tool (`pg_stat_activity`, `idle_in_transaction_session_timeout`).
 
-start pad-pipeline 64G $PY -m pad run
+# stop-all.sh stops Postgres to hand its 24 GB back; every job below needs it.
+systemctl is-active --quiet postgresql@17-main || sudo systemctl start postgresql@17-main
+
+# One process per lane, not four threads in one: the lanes are Python between
+# their library calls, and under one GIL embed-image ran 46.8 img/s with the
+# card at 77% against 52.3 at 88% as its own process - clean 47.4 -> 60.6
+# rows/s over the same 300s (§ 14hp). A single-lane `pad run` exits when its
+# lane is idle or has died, so each sits in its own loop; 60s is the idle
+# sleep the threads had, and a dead lane now comes back instead of staying
+# dead until the next restart.
+start pad-pipeline auto bash -c "for l in cpu measure vec gpu; do
+  (while :; do $PY -m pad run --lane \$l; sleep 60; done) & done; wait"
 # The restart loop this used to carry inline now lives in start(), where it is
 # outside the scope and therefore survives an oom-kill. The scrape needs it for
 # the same reason it always did: it has died on a transient `database is
@@ -98,11 +115,12 @@ start pad-pipeline 64G $PY -m pad run
 # which ends the loop.
 # The dumps are exhausted (every pass since logged 0 new), so reddit now comes
 # from Arctic Shift: the dump subs' 2026 catch-up and the new pixel subs, then
-# every post by a known-good author, then the fan-art subs (owner, 2026-09-15).
-# One chain, because all three share one API host and its rate limit; each
+# every post by a known-good author. The fan-art subs were dropped: mostly the
+# game's own screenshots (owner, 2026-10-18, docs/measured/bookkeeping.md § 14jk).
+# One chain, because both share one API host and its rate limit; each
 # step is resumable, so a restart re-pages cheaply off `seen`.
 start pad-scrape 8G bash -c "$PY -m pad scrape arctic --sub all --workers 8 \
-  && $PY -m pad scrape reddit-authors --workers 8 && $PY -m pad scrape arctic --sub fanart --workers 8"
+  && $PY -m pad scrape reddit-authors --workers 8"
 # different hosts, so separate jobs: each is throttled per host on its own.
 # A walk that reaches its end exits 0, which used to end the job for good and
 # leave everything posted afterwards unasked; the loop re-walks, and a re-walk
@@ -111,8 +129,10 @@ start pad-scrape 8G bash -c "$PY -m pad scrape arctic --sub all --workers 8 \
 # 8 workers: the CDN is throttled at 0.1s now, and feature extraction (~108ms
 # an image) rides on the workers
 start pad-scrape-pixilart 4G bash -c "while $PY -m pad scrape pixilart --workers 8; do sleep 21600; done"
+# pixeljoint-authors in the same chain, not its own job: it reads the same
+# host, and two processes would each keep their own throttle (entry 109).
 start pad-scrape-pixeljoint 4G bash -c "$PY -m pad scrape pixeljoint-recheck --workers 2 \
-  && while $PY -m pad scrape pixeljoint --workers 2; do sleep 86400; done"
+  && $PY -m pad scrape pixeljoint-authors && while $PY -m pad scrape pixeljoint --workers 2; do sleep 86400; done"
 start pad-scrape-spriters 4G bash -c "$PY -m pad scrape spriters-recheck --workers 2 \
   && while $PY -m pad scrape spriters --workers 2; do sleep 86400; done"
 # A download that failed for any reason but an answer (404, 410, an archive with
@@ -127,3 +147,19 @@ start pad-scrape-retry 2G bash -c "while $PY -m pad scrape retry --workers 4; do
 # empty since creation - the dashboard read 0 sources and 0 rejects and drew
 # blank charts. ~15s an hour, CONCURRENTLY, so no reader blocks.
 start pad-dashviews 2G bash -c "while $PY -m pad dashviews; do sleep 3600; done"
+# The gate and review tiers had no job until 2026-10-13: the disk reached 0
+# bytes free twice in two days with the reject stage retiring most of what
+# landed (§ 14ig). At `pad purge`'s own one-day grace; one unlabelled row in
+# purge.SAMPLE keeps its file and every labelled one does. Not in the cpu lane
+# beside the deterministic tier (pipeline.loop): files() fetches every retired
+# row's paths at once, 4.03M of them on the largest gate pass so far, and
+# that belongs under its own wall rather than in the lane parent.
+start pad-purge 8G bash -c "while $PY -m pad purge --tier gate review --apply; do sleep 86400; done"
+# medium's gate was a one-off command, so arrivals scored under RETIRE sat live
+# - 311k of the 400k it held back on 2026-10-22 had come in since its first
+# pass. Daily, with 20 fresh `:gate` cards dealt from what it is about to
+# retire first: those rows wait for their answer, and the bound it recomputes
+# (and refuses on, over LOSS) keeps reading arrivals. Not a stage: "a day has
+# passed" is not a pending set.
+start pad-gate 4G bash -c "while $PY -m pad medium --gate-deck 20 --gate-cut 0.5 \
+  && $PY -m pad medium --retire-gate --apply; do sleep 86400; done"

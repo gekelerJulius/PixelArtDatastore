@@ -3,7 +3,8 @@
 Part of the measurement log; [the topic map](README.md) is one level up.
 
 **One section is one file under [duplicates/](duplicates/); this file is the list.**
-A section id is permanent and cited from the code, so a new section is a new file here under the next free id, and a wrong number is corrected by a later section, never by editing an old one.
+A section id is permanent and cited from the code, so a new section is a new file here under the next free id, and a
+wrong number is corrected by a later section, never by editing an old one.
 
 | § | Claim |
 |---|---|
@@ -25,3 +26,8 @@ A section id is permanent and cited from the code, so a new section is a new fil
 | [14ci](duplicates/14ci-the-restore-over-reached-141-457.md) | **The restore over-reached: 141,457 of its rows were proved copies; `--apply` now retires exactly equal bytes or pixels, and did** — **the pixel half narrowed by § 14cj** |
 | [14cj](duplicates/14cj-a-copy-proved-original-file-115.md) | **A copy is proved on the original file: 115,721 retired, 161 the cleaner made equal stay; the veto left 96,084 suspects** |
 | [14ef](duplicates/14ef-dedupe-apply-retires-626-124-proved.md) | `dedupe --apply` retires 626,124 proved copies; 46,281 recolour families remain (2026-09-20) |
+| [14fy](duplicates/14fy-a-per-image-split-leaks-a-tenth-of-eval.md) | A 5% eval split keyed on the sheet group has **10.09% [9.99%, 10.20%]** of its rows with a recolour, copy or suspected duplicate in train (kill line 0.5%); 1.28% even after the dedupe rule. Keyed on connected components of the three relations it is 0, and the largest component is 0.30% of the 3.49M-row set |
+| [14gj](duplicates/14gj-the-audit-wrote-one-relation-per-image.md) | **The audit wrote one relation per retired image, not per edge: 107,442 edges of 53,721 two-keeper images re-decided** - 40,035 are `copy` by equal `sha256`, 67,399 are unreadable because `pad purge` took the files (2026-10-02) |
+| [14gt](duplicates/14gt-no-original-waits-behind-a-suspect.md) | **No original waits behind a suspect in any stage**: round-robin lanes and the captioners' gate closed entry 16 part 1; 732,216 live suspects, 607,008 pending only in `align` (2026-10-04) |
+| [14gy](duplicates/14gy-the-cut-is-a-persons-and-only-moves-up.md) | **After the rescore every suspect has a cosine, and a person's cut only moves up**: 653,257 live suspects (from 717,487), 0.995 releases 233,432, 0.95 holds 14,556 more; the cut and a group card are built into `/pairs` (2026-10-04) |
+| [14io](duplicates/14io-gif-frames-are-not-free-frame-positives.md) | **A GIF's own frames are not free `frame` positives for entry 39**: qwen3-vl calls 176/300 of them "same", 0.587 against 0.909 on the 22 hand pairs (-0.322 [-0.437, -0.179]), and their AUC against the hand `different` pairs is 0.475 [0.385, 0.564]; the free half is dropped (2026-10-13) |

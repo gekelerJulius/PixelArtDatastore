@@ -8,6 +8,7 @@ copy of the same failed-decode test.)"""
 import numpy as np
 from PIL import Image
 
+from _store import add, scratch
 from pad import aa, dither, pixels
 
 
@@ -36,6 +37,16 @@ def test_a_blended_edge_scores_and_a_hard_one_does_not(tmp_path):
     hard = np.zeros((64, 64, 3), np.uint8)
     hard[:, 32:] = 236
     assert aa.score(_png(tmp_path, hard, "hard.png")) == 0.0
+
+
+def test_the_rgb_under_clear_pixels_is_not_read(tmp_path):
+    # a dither and a blended edge drawn where alpha=0: junk the file carries,
+    # which convert("RGB") scored as the drawing (§ 14jg)
+    y, x = np.mgrid[:64, :64]
+    for img, fn in ((np.where(((x + y) % 2)[..., None], [40, 60, 90], [70, 90, 120]), dither),
+                    (_ramp(), aa)):
+        rgba = np.dstack([img, np.zeros((64, 64), np.uint8)])
+        assert fn.score(_png(tmp_path, rgba, "clear.png")) == 0.0
 
 
 def test_dithering_is_the_complement_and_not_a_variant(tmp_path):
@@ -76,3 +87,34 @@ def test_a_failed_decode_leaves_the_pending_set(tmp_path):
     assert isinstance(got[-1], Exception)      # ...and what went wrong
     # both detector constants sort below every real answer
     assert aa.FAILED < 0 and dither.FAILED < 0
+
+
+def test_a_1bit_dither_scores_and_a_1bit_diagonal_does_not():
+    # black against white is past NEAR, so before TODO entry 107 both scored 0
+    a = np.zeros((32, 32, 3), np.int16)
+    a[(np.indices((32, 32)).sum(0) % 2) == 0] = 255
+    assert dither.of(a) > 0.8
+    line = np.zeros((32, 32, 3), np.int16)
+    line[np.arange(32), np.arange(32)] = 255
+    # a 1px diagonal is a 2x2 checkerboard at every step and never a 3x3 patch
+    assert dither.of(line) == 0.0
+
+
+def test_an_opaque_image_survives_the_measure_stage(tmp_path):
+    """`fill` is 1.0 for every image with no alpha, and `snow.retire` retires at
+    share >= 0.6. When `geom` joined the end of COLS both retire sites were
+    reading the last column positionally, so every opaque row that went through
+    `run` or `clean` was retired as snow (§ 14hl)."""
+    d = scratch()
+    arr = np.zeros((64, 64, 3), np.uint8)
+    arr[16:48, 16:48] = 200          # one large opaque region: art, not noise
+    p = _png(tmp_path, arr, "sprite.png")
+    add(d, p, clean_path=p)
+    d.commit()
+    list(pixels.run(d))
+    state, reason = d.execute("SELECT state, reason FROM images WHERE path=?", (p,)).fetchone()
+    assert (state, reason) == ("live", None), (state, reason)
+    # the two columns the bug swapped, read back from the row the stage wrote
+    got = d.execute("SELECT snow, fill, tile_unit FROM image_stats WHERE image_id ="
+                    " (SELECT id FROM images WHERE path=?)", (p,)).fetchone()
+    assert got == (0.0, 1.0, 64), got

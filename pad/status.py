@@ -8,6 +8,7 @@ import collections
 import contextlib
 import datetime
 import glob
+import pathlib
 import re
 import subprocess
 import time
@@ -16,6 +17,7 @@ import psutil
 
 from . import db as dbmod
 from . import pipeline
+from .db import utcnow
 
 # Matched as a plain substring of the process's argv, not a pgrep regex: the
 # `[p]ad` spelling this used to need (so pgrep would not match its own caller)
@@ -36,6 +38,25 @@ CHUNK_LINE = re.compile(r"^(\d\d):(\d\d):(\d\d)\s+\[\w+\] (\S+): (\d+)$")
 # every ~5 min, joycaption less often), short enough that a stage which stopped
 # an hour ago reads as stopped.
 PROGRESS_WINDOW = 900
+# absolute: the browse server shows this too and does not run from the repo root
+BACKUP_LOG = pathlib.Path(__file__).resolve().parent.parent / "logs/pad-backup.log"
+# the timer runs daily, so past 3 days at least two runs in a row have failed;
+# 2026-09-23's did, silently, on an external disk nobody had mounted since a reboot
+BACKUP_STALE = 3
+
+
+def last_backup(path=BACKUP_LOG):
+    """(when, size, days old) of the newest snapshot backup-db.sh logged writing.
+    Its log, not the disk: listing the disk would wake and mount it."""
+    ok = []
+    with contextlib.suppress(FileNotFoundError), open(path) as f:
+        ok = [ln for ln in f if " wrote " in ln]
+    if not ok:
+        return None, None, float("inf")
+    ts, _, rest = ok[-1].partition(" wrote ")
+    when = datetime.datetime.fromisoformat(ts)
+    return when, rest.rsplit("(", 1)[-1].rstrip(")\n"), \
+        (datetime.datetime.now(when.tzinfo) - when).total_seconds() / 86400
 
 
 def sh(cmd):
@@ -74,7 +95,7 @@ def procs():
             if (proc.info["name"] or "").startswith("python"):
                 live.append((" ".join(proc.info["cmdline"] or ()), proc))
     for unit, pat in JOBS.items():
-        found = [p for cmd, p in live if pat in cmd]
+        found = [(cmd, p) for cmd, p in live if pat in cmd]
         if not found:
             yield unit, None, "", None, 0, None, True
             continue
@@ -83,7 +104,7 @@ def procs():
         # because next() found the stray and then read MemoryCurrent off the
         # scope the *other* process was in. A duplicate has to be visible, and
         # the cgroup numbers only belong to the process actually in the scope.
-        for proc in found:
+        for cmd, proc in found:
             age = datetime.timedelta(seconds=int(time.time() - proc.info["create_time"]))
             # the scope the process is really in: run-all.sh gives each scrape
             # host its own (pad-scrape-pixilart, ...), and matching the bare
@@ -91,7 +112,11 @@ def procs():
             m = re.search(rf"/({unit}(?:-[\w-]+)?)\.scope", cgroup_of(proc.pid))
             scoped, name = bool(m), m.group(1) if m else unit
             cur = prop(name, "MemoryCurrent") if scoped else None
-            yield (name, proc.pid, str(age),
+            # run-all.sh runs one `pad run --lane X` per lane, so four processes
+            # in the scope is the healthy state and the same lane twice is the
+            # duplicate (a lane napping between idle passes is simply absent)
+            lane = re.search(r"--lane (\w+)", cmd)
+            yield (name + (":" + lane.group(1) if lane else ""), proc.pid, str(age),
                    None if cur is None else cur / 2**20, peak_rss_mb(proc.pid),
                    prop(name, "MemoryMax") if scoped else None, scoped)
 
@@ -173,23 +198,33 @@ def scrapers(con, hours=24):
     did not land (a download error, a duplicate, an unusable file). `seen`
     rather than the logs for the counts, because the arctic chain logs five
     sources into one file; the logs keep the failures' kinds."""
-    from . import medium
+    from . import medium, scrape
     import datetime
+    import shutil
 
-    t0 = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=hours)
+    t0 = utcnow() - datetime.timedelta(hours=hours)
     # `pix_conf` on the core, not a join to the facts: the same read as the
     # captioners' gate, and one index scan rather than 6.6M lookups (pg.py).
     q = ("SELECT source, count(*),"
          " extract(epoch FROM max(added_at) - min(added_at))::float8,"
-         " count(pix_conf), count(*) FILTER (WHERE pix_conf >= ?)"
+         " count(pix_conf), count(*) FILTER (WHERE pix_conf >= ?), sum(bytes)::float8"
          " FROM images WHERE added_at > ? AND source <> 'local' GROUP BY 1")
     fails = dict(con.execute(
         "SELECT source, count(*) FILTER (WHERE image_id IS NULL) FROM seen"
         " WHERE at > ? AND source NOT LIKE '%:%walked' AND source NOT LIKE '%:page'"
         " GROUP BY 1", (t0,)).fetchall())
+    rows = sorted(con.execute(q, (medium.GATE, t0)).fetchall(), key=lambda r: -r[1])
+    # Gross: what landed, before the reject stage retires most of it and the
+    # daily purge takes those files back, so the real date is later. `bytes`
+    # is the original alone; derived/ adds to it.
+    free = shutil.disk_usage(dbmod.STORE).free / 2**30
+    day = sum(r[5] or 0 for r in rows) / 2**30 * 24 / hours
+    left = free - scrape.FLOOR_GB
+    print(f"disk           {free:,.0f} GB free, {day:.1f} GB/day landed: "
+          + ("scrapers PARKED under" if left < 0 else f"{left / day:.0f} days to" if day else "above")
+          + f" the {scrape.FLOOR_GB:.0f} GB floor", flush=True)
     print(f"scrapers ({hours}h)        landed/h  gate  gated/h  not landed", flush=True)
-    for src, n, span, scored, ok in sorted(con.execute(q, (medium.GATE, t0)),
-                                           key=lambda r: -r[1]):
+    for src, n, span, scored, ok, _ in rows:
         # over its own span: the arctic chain finishes one sub and starts the
         # next, and a finished sub over the whole window reads as LOW
         h = max((span or 0) / 3600, 1)
@@ -205,6 +240,16 @@ def scrapers(con, hours=24):
         last = sh(f"grep -E 'failed [{{]' {log} | tail -1")
         if last:
             print(f"    {log[5:-4]:22} {last.strip()}", flush=True)
+        # the hosts scrape._limited gave up on, by each host's last word in the
+        # log's recent tail (a failing host re-says it every probe): a stall on
+        # one CDN read as a healthy 24h rate here for a day (2026-10-18)
+        said = {}
+        for line in sh(f"tail -n 50000 {log} | grep -aE '^!! (FAILING HOST|host) '").splitlines():
+            w = line.split()
+            said[w[3 if w[1] == "FAILING" else 2].rstrip(":")] = line
+        for host, line in said.items():
+            if "FAILING" in line:
+                print(f"    {log[5:-4]:22} {line}", flush=True)
 
 
 def report(con, window=0):
@@ -212,8 +257,13 @@ def report(con, window=0):
     seen_units = set()
     for unit, pid, age, cur, hwm, cap, scoped in procs():
         if not pid:
-            print(f"{unit:21} " + ("not running (one pass per start)"
-                                   if unit in ONESHOT else "DOWN"), flush=True)
+            # a caught-up lane exits on "idle: 0" and sleeps 60s in the scope's
+            # loop, so with all four asleep at once there is no `pad run` to
+            # find - which printed DOWN over a healthy pipeline (2026-10-20)
+            up = sh(f"systemctl --user is-active {unit}.scope").strip() == "active"
+            print(f"{unit:21} " + ("not running (one pass per start)" if unit in ONESHOT
+                                   else "idle (scope up, lanes between passes)" if up
+                                   else "DOWN"), flush=True)
             continue
         # "no accounting" is a normal state (a scope started outside
         # run-all.sh), not an error: say so and keep printing.
@@ -240,6 +290,12 @@ def report(con, window=0):
           f"({oom.count('CONSTRAINT_MEMCG')} contained, "
           f"{oom.count('CONSTRAINT_NONE')} machine-wide, {oomd} oomd)",
           flush=True)
+
+    when, size, days = last_backup()
+    msg = (f"last backup    {when:%Y-%m-%d %H:%M} ({days:.1f}d ago, {size})"
+           if when else "last backup    none logged")
+    print(f"\033[31m{msg}  OLDER THAN 3 DAYS - see logs/pad-backup.log\033[0m"
+          if days > BACKUP_STALE else msg, flush=True)
 
     def line(name, n, delta=None, eta=""):
         d = f"  ({delta:+.0f}/min)" if delta is not None else ""
