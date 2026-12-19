@@ -5,7 +5,7 @@ trainer never stops for the ~30 min a cfg 2 eval costs a T4 (a fifth of a Colab 
 At SESSION_H it asks the trainer to stop (OUT/stop: a save, no eval), lets a running eval finish, and leaves the run
 folder and the logs in /kaggle/working, which kg_ctl.py fetches and syncs to HF; the next session resumes last.pt.
 Its input dataset (kg_ctl.py) holds session.env, code.tgz, stage.sh, the run script, urls.txt and small.tar."""
-import glob, os, shutil, subprocess, time
+import glob, json, os, shutil, subprocess, time
 T0 = time.time()
 IN = os.path.dirname(glob.glob("/kaggle/input/**/session.env", recursive=True)[0])
 E = dict(l.rstrip("\n").split("=", 1) for l in open(f"{IN}/session.env") if "=" in l)
@@ -14,6 +14,12 @@ OUT = f"/content/mirror/runs/one3_pyr13_colab/{E['OUT']}"
 KO, PY = "/kaggle/working", "python"
 def log(*a): print(time.strftime("%T"), f"[{(time.time() - T0) / 60:.0f} min]", *a, flush=True)
 def sh(c, t=None, env=None): return subprocess.run(c, shell=True, capture_output=True, text=True, timeout=t, env=env)
+# the eval numbers a watcher reads off `kaggle kernels logs -f`, since Kaggle releases output files only at the end
+KEYS = ("cap_follow_top5", "cap_follow_top1", "cap_dino_fd32", "cap_clip_fd32", "cap_struct_auc", "cap_stroke_auc",
+        "cap_stat_gap", "cap_colour_auc", "cap_taste_mean", "held_pix_ce", "held_pal_ce", "held_plan_ce")
+def last_line(f, pat):
+    try: return next((l.strip() for l in reversed(open(f).readlines()) if pat in l), "")
+    except OSError: return ""
 def finish(why):
     log("finish:", why)
     os.makedirs(f"{KO}/out", exist_ok=True)
@@ -44,6 +50,9 @@ while True:
     if job and job[0].poll() is not None:
         p, snap, m = job
         log(f"eval m{m} rc", p.returncode); job = None
+        try: r = json.loads(last_line(f"{OUT}/ev/metrics.jsonl", f'"m{m}"'))["metrics"]
+        except (ValueError, KeyError): r = {}
+        log(f"eval m{m}:", " ".join(f"{k.removeprefix('cap_')} {r[k]:.3f}" for k in KEYS if k in r))
         if p.returncode == 0:  # g1 for its PAD_STORE: the noun head lives in the store
             sh(f"cd {repo} && {PY} probes/palette/words_pal.py {snap} --recipe {R} --first 256 "
                f"--out {OUT}/ev/pal_m{m}.json >> /content/ev.log 2>&1", 3600, g1)
@@ -51,6 +60,7 @@ while True:
     lp = f"{OUT}/last.pt"
     if job is None and os.path.exists(lp) and os.path.getmtime(lp) > seen and time.time() < stop_at:
         seen = os.path.getmtime(lp)
+        log("train:", last_line("/content/main.log", "train-min): loss"))
         t = float(sh(f"{PY} -c \"import torch; print(torch.load('{lp}', map_location='cpu', weights_only=False)['t'])\"")
                   .stdout.strip() or "nan")
         if nxt is None: nxt = (t // EV + 1) * EV  # the first mark past the state the session came in with
