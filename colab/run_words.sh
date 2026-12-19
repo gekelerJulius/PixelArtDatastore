@@ -32,14 +32,24 @@ nvidia-smi --query-gpu=timestamp,utilization.gpu,power.draw,memory.used,clocks.s
 # run2's best.pt for 6 h with pal_area added, run2 forked run, run forked grown.pt. A reclaimed VM or the next session
 # resumes LEG's own last.pt (--init only forks when OUT has none); INIT stays staged, as H0 is read from it
 # run5 (owner 2026-12-19) forks run4's end with the front-only contrastive terms on the plan and the palette (the
-# ladder put the caption's loss in the drawn palette: real plan +.035 follow, real palette on top +.29) and soft plan
-# targets (a near miss in centre space costs less; at 0.02 a code keeps 0.75-0.81 of its mass on the coarse levels,
-# 0.95 on the 16 x 16). The margins are one3_front_gap.py's on run4's session 1 end (todo 222 part 1); kg_session.py
+# ladder put the caption's loss in the drawn palette: real plan +.035 follow, real palette on top +.29). Soft plan
+# targets were dropped (owner 2026-12-19): their optimum is the data smeared by the kernel; the exact version is the
+# PCA-tree head (arch.tree, the tree leg). The margins are one3_front_gap.py's on run4's session 1 end (todo 222 part 1); kg_session.py
 # reads the gaps again at +30 train-min and stops the leg if neither has widened (PAD_GATE_AT, PAD_GATE_MIN)
 case ${LEG:-run4} in
     run5) INIT=${INIT:-$W/run4/last.pt}
           X+=(--set train.contrast_front=1 --set train.contrast=1.0 --set train.contrast_m=1.5
-              --set train.contrast_pal=1.0 --set train.contrast_pal_m=0.5 --set train.soft_plan=0.02) ;;
+              --set train.contrast_pal=1.0 --set train.contrast_pal_m=0.5) ;;
+    # tree (owner 2026-12-19): run4's session 2 end (step 225067, 4879 train-min) with every plan head a hierarchical
+    # softmax over a PCA tree of its centres (arch.tree), the heads distilled from run4's flat ones
+    # (one3_tree_grow.py), on to run4's own end and decay, so it pairs with run4's session 3 on Kaggle: the held plan
+    # CE is an exact likelihood under either head. One T4 trains and evals: the held CE every 10 train-min, one
+    # draw eval at the end
+    tree) TP=$W/run4/last.pt; INIT=${INIT:-$W/tree_grown.pt}; X+=(--set train.arch.tree=true)
+          HN=84.00144251121415; DEC=0.03571367241222675; EVERY=1000000; END_EVAL=1
+          [ -f $INIT ] || { [ "$($PY -c "import torch; print(torch.load('$TP', map_location='cpu',
+              weights_only=False)['step'])")" = 225067 ] && $PY probes/palette/one3_tree_grow.py $TP $B/tgrown.pt \
+              --recipe $R >> $L 2>&1 && cp $B/tgrown.pt $INIT; } || { ph "tree grow failed"; exit 1; } ;;
 esac
 INIT=${INIT:-$W/run3/last.pt}
 # the first leg's init, grown once: the parent's end with the word tensors added
@@ -49,7 +59,7 @@ P=$O/lr_x04_taste/last.pt
     { ph "grow failed"; exit 1; }
 # train time goes on from the init's (H0), so --hours is H0 + FH and the decay share is FH's last quarter
 H0=$($PY -c "import torch; print(torch.load('$INIT', map_location='cpu', weights_only=False)['t'] / 3600)")
-HN=$($PY -c "print($H0 + $FH)"); DEC=$($PY -c "print(0.25 * $FH / ($H0 + $FH))")
+HN=${HN:-$($PY -c "print($H0 + $FH)")}; DEC=${DEC:-$($PY -c "print(0.25 * $FH / ($H0 + $FH))")}
 ph "words fork: $FH train-h from ${H0} h at lr $LR, decay $DEC"
 C=--compile
 for k in 1 2; do
@@ -59,5 +69,7 @@ for k in 1 2; do
     [ $rc = 0 ] && break
     grep -qiE "triton|inductor|compile" $B/main.log && C="" || break  # a card torch.compile refuses: eager
 done
+[ -z "${END_EVAL:-}" ] || $PY -m pad.gen.one3 $R ${X[*]} --out $OUT/ev --eval-only $OUT/last.pt --draw "$DRAW" \
+    --tag end >> $B/main.log 2>&1
 mkdir -p $OUT/logs; cp $B/*.log $B/gpu.csv $OUT/logs/ 2>/dev/null
 ph END

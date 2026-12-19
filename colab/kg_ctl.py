@@ -7,6 +7,7 @@ just before its push. Stops at the run's own end, after N sessions, or on two fa
 Env: KAGGLE_USERNAME, PAD_KG (the kaggle CLI), PAD_RUN (the run script), PAD_OUT (its folder under
 one3_pyr13_colab), PAD_RECIPE and PAD_DRAW (GPU 1's evals), PAD_SESSION_H (4), PAD_EV_MIN (120), SKIP (hf_sign.py),
 PAD_RUN_ENV (the run script's own variables, e.g. 'LEG=run5'), PAD_GATE_AT, PAD_GATE_BASE, PAD_GATE_MIN (the gate).
+PAD_ATTACH=n picks up session n, already running, instead of pushing it (after this controller's VM restarted).
 Usage: kg_ctl.py N"""
 import glob, json, os, shutil, subprocess, sys, time
 from huggingface_hub import CommitOperationAdd
@@ -79,8 +80,10 @@ def fetch_sync(n):
     return open(m).read()[-3000:] if os.path.exists(m) else ""
 def main():
     n_max, fails = int(sys.argv[1]), 0
-    for n in range(1, n_max + 1):
-        if not (inputs(n) and push()):
+    n0 = int(os.environ.get("PAD_ATTACH", "0"))  # re-attach to session n0, already running, after this VM restarted
+    for n in range(n0 or 1, n_max + 1):
+        if n == n0: log("attach to the running session", n)
+        elif not (inputs(n) and push()):
             fails += 1; log("session", n, "did not start")
             if fails >= 2: log("KG_STOP: two failed starts"); return
             continue

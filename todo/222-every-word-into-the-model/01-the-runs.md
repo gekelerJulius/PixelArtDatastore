@@ -169,17 +169,33 @@ The plan's gap falls from 2.98 at the 1 x 1 level to 2.05 at the 16 x 16 one. Th
 one3_pyr13 at 2355 train-min. The palette's gap is a seventh of the plan's, and 10% of rows read the other sentence
 as the better fit for their colours. This is the follow gap the ladder found in the drawn palette.
 
-**run5 (prepared 2026-12-19, owner: "start with front-only contrastive for palette and plan, as well as soft plan
-targets").** It forks run4's annealed end for FH 12 (`colab/run_words.sh`, `LEG=run5`), with:
+**run5 (prepared 2026-12-19, owner: "start with front-only contrastive for palette and plan").** It forks run4's
+annealed end for FH 12 (`colab/run_words.sh`, `LEG=run5`), with:
 - `contrast_front` 1, `contrast` 1.0 with margin 1.5 (acts on 37% of the plan's rows), and `contrast_pal` 1.0
   with margin 0.5 (74% of the palette's). Each term reads its own group's first state: the plan where every code is
   hidden, the palette where every channel is, with the coarse codes drawn so far given, as the draw has them.
-- `soft_plan` 0.02: a code's CE target spreads over its neighbours by softmax(cos / 0.02) on the level's centres.
-  A code keeps 0.78 / 0.81 / 0.75 / 0.79 of its mass on the 1 / 2 / 4 / 8 a side levels, 0.95 on the 16 x 16 plan;
-  at 0.03 the 16 x 16 keeps 0.74 and a coarse code under 0.6. The cost: the optimum is the data smeared by the same
-  kernel, so a draw at temperature 1 picks a neighbouring code about a fifth of the time on the coarse levels.
+- No soft plan targets (owner 2026-12-19: "drop the soft plan targets"): their optimum is the data smeared by
+  their kernel, so a draw would pick a neighbouring code about a fifth of the time on the coarse levels. The tree
+  leg below is the exact version.
 - **A kill-gate in the first session** (`kg_session.py`, `PAD_GATE_*`): the probe reads the init on GPU 1 while the
   trainer starts, then the first `last.pt` past +30 train-min, paired by row. If neither term's change has its lower
   95% bound above what training alone moves it in 30 min, the trainer stops and `kg_ctl.py` ends the leg.
 - **Yardstick:** free-draw follow top5 and the ladder's L0, paired against run4's end, with `cap_dino_fd32` no more
   than 1.0 worse. A term that pushes the other sentence's CE up instead of its own down shows as held CE rising.
+
+**The tree leg (built 2026-12-19, owner: "build the pca quantised version of it directly now", on a free Colab
+T4).** Every plan level's head becomes a hierarchical softmax over a PCA tree of its centres (`arch.tree`,
+`TreeHead`, `pca_tree`). The codes are split at the median of their first principal component, then each half the
+same way, so a code is 5 to 10 binary digits, the widest direction in centre space first. Each digit is a logistic on
+the cell's state by its node, so log p(code) is a sum down its path. The CE stays the code's exact likelihood, and
+held plan CE reads as the flat heads' does. Each node learns from every code under it, so a near miss still trains
+the shared prefix. That is the partial credit soft targets gave, with the optimum left at the data.
+- **Init** (`probes/palette/one3_tree_grow.py`): a tree head cannot copy a flat head's weights. Each tree head is fitted
+  to run4's flat head on run4's own states at 12,000 training rows' phase A cells (CE against the flat probabilities,
+  the net and its EMA each to their own). The script prints what the fork gives up at step 0: each level's KL and
+  both heads' CE on the true codes.
+- **The pairing:** it forks run4's session 2 end (step 225067, 4879 train-min) to run4's own end and decay
+  (`LEG=tree`), so it pairs with run4's session 3. Held CE is read every 10 train-min and there is one draw eval at
+  the end.
+- **Yardstick:** held plan CE per level at matched train-min against run4's probe lines, and the end eval's follow
+  and `cap_dino_fd32` against run4's end.

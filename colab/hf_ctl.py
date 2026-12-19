@@ -2,7 +2,8 @@
 PAD_GPUS in order (default "L4 T4": an L4 once, a T4 if none) and keeps the one it gets until the run ends or the
 card is reclaimed: Colab has never granted a second runtime beside a held T4, so asking for an L4 upgrade only
 spent calls. It syncs the run folder to slasher366/pad-runs every few minutes, and on a reclaim it brings up a new
-runtime that resumes from the synced last.pt. PAD_RUN names the VM's run script (default run13.sh), and PAD_KEEP
+runtime that resumes from the synced last.pt. PAD_RUN names the VM's run script (default run13.sh), PAD_RUN_ENV its
+own variables (e.g. 'LEG=tree'), and PAD_KEEP
 the files it keeps current on the VM. Every runtime stops at the run's END, when the run dies, or when this
 controller exits.
 Usage: hf_ctl.py BASE  |  hf_ctl.py --adopt SESSION GPU  (take over a runtime already staging or running)"""
@@ -119,7 +120,8 @@ def wait_stage(s):
 def running(s=None): return "RUNNING" in ex(f"pgrep -f '{TRAIN}' >/dev/null && echo RUNNING", s=s)
 def launch(s):
     if running(s): log("already running on", s); return
-    ex(f"cd /content; (D=/content/mirror PAD_SAVE_S=900 setsid nohup /content/{RS} > /content/run.out 2>&1 < /dev/null &)", s=s)
+    ex(f"cd /content; ({os.environ.get('PAD_RUN_ENV', '')} D=/content/mirror PAD_SAVE_S=900 setsid nohup /content/{RS} "
+       "> /content/run.out 2>&1 < /dev/null &)", s=s)
     time.sleep(90); log("launched on", s, ":", ex("tail -2 /content/run.log; pgrep -f pad.gen.one3 | head -1", s=s).strip())
 def bringup():
     """the cards in GPUS order, every 5 min until one stages; returns its listing"""

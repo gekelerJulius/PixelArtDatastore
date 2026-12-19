@@ -492,15 +492,8 @@ def test_contrast_terms_each_read_their_own_rows():
     assert net.pyrhead[0].weight.grad is not None
 
 
-def test_soft_plan_targets():
-    """soft_targets: each row a distribution, CLEAR one-hot, the true code the largest share, more of it at a smaller
-    temperature; the soft CE trains only the training loss: the parts read the hard CE"""
-    C = F.normalize(torch.randn(6, 4, generator=torch.Generator().manual_seed(0)), dim=-1)
-    for tau in (0.05, 0.5):
-        t, = O.soft_targets([C], tau)
-        assert t.shape == (7, 7) and torch.allclose(t.sum(1), torch.ones(7)) and t[6, 6] == 1 and t[:6, 6].eq(0).all()
-        assert (t[:6, :6].argmax(1) == torch.arange(6)).all()
-    assert (O.soft_targets([C], 0.05)[0].diagonal()[:6] > O.soft_targets([C], 0.5)[0].diagonal()[:6]).all()
+def test_lvw_weighs_the_plan_levels():
+    """LVW weighs each level of the training loss: pix + pal + the mean over levels of w * CE"""
     torch.manual_seed(0)
     pk, pyr, W, PW = 7, (3, 5), ((0, 0.3), (0.3, 0.6), (0.6, 1.0)), (0.3, 1.0)
     net = O.Net(O.Arch(d=32, depth=1, heads=2, w0=8, w1=16, pk=pk, pyr=pyr, pyr_w=W, pal_w=PW))
@@ -508,16 +501,6 @@ def test_soft_plan_targets():
     taste = torch.full((8,), 3.0)
     plan = [torch.randint(0, 4, (8, 1, 1)), torch.randint(0, 6, (8, 2, 2)), torch.randint(0, pk + 1, (8, O.P, O.P))]
     x, px, qx, use = O.hide(m, pal, np.random.default_rng(0), 3.0, 3.0, plan, 2.0, pk, pyr, W, PW, 0.5)
-    cens = [F.normalize(torch.randn(k, 4), dim=-1) for k in (*pyr, pk)]
-    def grad(tau):  # the CE's gradient is p - target: an untrained net's near-uniform p reads alike under any target
-        net.zero_grad()
-        lo, parts = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use,
-                           soft=O.soft_targets(cens, tau) if tau else None)
-        lo.backward()
-        return torch.cat([h.bias.grad for h in (*net.pyrhead, net.phead)]), parts  # p - target, summed
-    (gh, ph), (gs, _), (gf, pf) = grad(0), grad(1e-4), grad(1.0)
-    assert torch.allclose(gs, gh, atol=1e-6) and not torch.allclose(gf, gh, atol=1e-4)  # one-hot in the limit
-    assert all(torch.allclose(a, b, equal_nan=True) for a, b in zip(ph, pf))  # the log reads the hard CE either way
     lvw = [3.0, 1.0, 2.0]  # LVW weighs each level as before: pix + pal + mean over levels of w * CE
     lw, parts = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use, lvw=lvw)
     rows = O.loss(net, m, pal, x, px, sig, taste, geo, True, plan, qx, use)
@@ -549,7 +532,64 @@ def test_negatives_pick_each_terms_first_state_rows():
     ix2, _, t2 = O.negatives(R(contrast_pal=1.0), capr, use, qx, px, sig)  # not front: every phase A caption row
     assert torch.equal(ix2, (capr & use[2]).nonzero()[:, 0]) and [t[0] for t in t2] == ["pal"] and t2[0][3] is None
     lo, parts = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use, neg=(ix, sn, terms),
-                       pal_area=0.5, soft=O.soft_targets([F.normalize(torch.randn(k, 4), dim=-1) for k in (*pyr, pk)],
-                                                         0.02))
+                       pal_area=0.5)
     assert parts[-1].isfinite() and parts[-2].isfinite()
     lo.backward()
+
+
+def test_pca_tree_splits_the_widest_direction_first():
+    """pca_tree: a permutation; two far clusters part at the first digit, and within each the next widest axis"""
+    g = torch.Generator().manual_seed(0)
+    c = torch.randn(8, 3, generator=g) * 0.01
+    c[:4, 0] += 10  # the widest direction: codes 0-3 against 4-7
+    c[[0, 1, 4, 5], 1] += 1  # then axis 1 within each
+    leaf = O.pca_tree(c)
+    assert sorted(leaf.tolist()) == list(range(8))
+    side = leaf // 4
+    assert len(set(side[:4].tolist())) == 1 and len(set(side[4:].tolist())) == 1 and side[0] != side[4]
+    assert (leaf[0] // 2 == leaf[1] // 2) and (leaf[4] // 2 == leaf[5] // 2) and (leaf[0] // 2 != leaf[2] // 2)
+    with pytest.raises(AssertionError):
+        O.pca_tree(torch.randn(6, 3))
+
+
+def test_tree_head_is_a_normalised_path_product():
+    """TreeHead's outputs are log-probabilities over the codes and CLEAR (they sum to 1), each code's the product of
+    its path's node sigmoids, in the code order its leaf buffer gives"""
+    torch.manual_seed(0)
+    h = O.TreeHead(5, 8)
+    h.leaf.copy_(torch.tensor([3, 0, 7, 1, 2, 6, 4, 5]))
+    x = torch.randn(4, 5)
+    lp = h(x)
+    assert lp.shape == (4, 9) and torch.allclose(lp.logsumexp(-1), torch.zeros(4), atol=1e-5)
+    v, c = h.node(x), h.clear(x)[:, 0]
+    for code in range(8):
+        b, n, want = h.leaf[code].item(), 0, F.logsigmoid(-c)
+        for j in reversed(range(3)):
+            d = (b >> j) & 1
+            want = want + F.logsigmoid(v[:, n] if d == 0 else -v[:, n])
+            n = 2 * n + 1 + d
+        assert torch.allclose(lp[:, code], want, atol=1e-5)
+    assert torch.allclose(lp[:, 8], F.logsigmoid(c), atol=1e-6)
+
+
+def test_tree_net_trains_draws_and_keeps_its_trees():
+    """arch.tree: every plan level's head a TreeHead; the loss trains its nodes, a draw fills every level, and the
+    trees set from the centres are saved with the net"""
+    torch.manual_seed(0)
+    pk, pyr, W, PW = 8, (2, 4), ((0, 0.3), (0.3, 0.6), (0.6, 1.0)), (0.3, 1.0)
+    net = O.Net(O.Arch(d=32, depth=1, heads=2, w0=8, w1=16, pk=pk, pyr=pyr, pyr_w=W, pal_w=PW, tree=True))
+    assert all(isinstance(h, O.TreeHead) for _, h, _ in net.levels())
+    cens = [F.normalize(torch.randn(k, 6), dim=-1) for k in (*pyr, pk)]
+    net.set_tree(cens)
+    assert all(torch.equal(h.leaf, O.pca_tree(c)) for (_, h, _), c in zip(net.levels(), cens))
+    assert torch.equal(net.state_dict()["phead.leaf"], O.pca_tree(cens[2]))
+    m, pal, sig, _, geo = _batch(8)
+    taste = torch.full((8,), 3.0)
+    plan = [torch.randint(0, 3, (8, 1, 1)), torch.randint(0, 5, (8, 2, 2)), torch.randint(0, pk + 1, (8, O.P, O.P))]
+    x, px, qx, use = O.hide(m, pal, np.random.default_rng(0), 3.0, 3.0, plan, 2.0, pk, pyr, W, PW, 0.5, front=0.3)
+    lo, parts = O.loss(net, m, pal, x, px, sig, taste, geo, plan=plan, planx=qx, use=use)
+    lo.backward()
+    assert torch.isfinite(lo) and all(h.node.weight.grad.abs().sum() > 0 for _, h, _ in net.levels())
+    size = torch.tensor([[40, 30]] * 8)
+    xd, _ = O.draw(net.eval(), sig, taste, geo, size, O.parse_draw(O.EVAL_DRAW, steps=4))
+    assert (xd != O.MASK).all()

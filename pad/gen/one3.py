@@ -55,6 +55,57 @@ class Arch:
                         # 0: the pooled SigLIP2 vector in one token
     wbias: float = 0.0  # with words: the word keys' per-head logit bias at the fork (one3_words: -8, e^-8 of a
                         # token's weight), so the forked net reads as its parent's no-caption path and learns to open them
+    tree: bool = False  # with pk: each plan level's head is a hierarchical softmax over a PCA tree of its centres
+                        # (TreeHead, owner 2026-12-19): a code is its path of binary digits, each read given the ones
+                        # before it, so near codes share their first digits' statistics; the likelihood stays exact
+
+
+def pca_tree(cen):
+    """(K, D) centres, K a power of 2 -> (K,) each code's leaf in a balanced binary tree, left to right: the codes are
+    split at the median of their first principal component, then each half the same way (a PCA tree, Sproull 1991;
+    Verma, Kpotufe & Dasgupta 2009), so a leaf's first digit is the side of the widest direction in centre space and
+    each later digit the widest within what is left. Two codes sharing a long prefix are near in centre space"""
+    c = np.asarray(cen, np.float64)
+    assert len(c) & (len(c) - 1) == 0, "a balanced binary tree needs a power of 2 codes"
+    order = []
+
+    def split(ix):
+        if len(ix) == 1:
+            return order.append(int(ix[0]))
+        v = c[ix] - c[ix].mean(0)
+        pc = np.linalg.svd(v, full_matrices=False)[2][0]
+        o = ix[np.argsort(v @ pc, kind="stable")]
+        split(o[:len(o) // 2]), split(o[len(o) // 2:])
+
+    split(np.arange(len(c)))
+    leaf = np.empty(len(c), np.int64)
+    leaf[order] = np.arange(len(c))
+    return torch.from_numpy(leaf)
+
+
+class TreeHead(nn.Module):
+    """A plan level's head over K = 2^L codes and CLEAR (arch.tree) -> (..., K + 1) log-probabilities, in the flat
+    head's place: the loss, soft() and the sampler read them as logits, and softmax gives them back unchanged. CLEAR is
+    one gate, then a code is L binary digits down a tree (pca_tree()), each digit a logistic on the cell's state by
+    its node: log p(code) = log(1 - p(CLEAR)) + sum of its path's log-sigmoids. Every node classifier learns from all
+    the codes under it, so a near miss still trains the shared prefix; and the CE is the code's exact likelihood, so
+    held CE reads as the flat head's (soft targets changed the optimum instead: the data smeared by their kernel)"""
+
+    def __init__(s, d, k):
+        super().__init__()
+        s.depth = k.bit_length() - 1
+        assert 1 << s.depth == k, "TreeHead needs a power of 2 codes"
+        s.node = nn.Linear(d, k - 1)   # heap order: depth j's nodes are 2^j - 1 ... 2^(j + 1) - 2, by their prefix
+        s.clear = nn.Linear(d, 1)
+        s.register_buffer("leaf", torch.arange(k))  # code -> leaf (pca_tree(), Net.set_tree); saved with the net
+
+    def forward(s, h):
+        v, c = s.node(h).float(), s.clear(h).float()
+        lp = v.new_zeros(*v.shape[:-1], 1)  # the log-probability of each prefix at depth j, prefixes in order
+        for j in range(s.depth):
+            u = v[..., (1 << j) - 1:(2 << j) - 1]
+            lp = torch.stack([lp + F.logsigmoid(u), lp + F.logsigmoid(-u)], -1).flatten(-2)
+        return torch.cat([lp[..., s.leaf] + F.logsigmoid(-c), F.logsigmoid(c)], -1)
 
 
 def _res(w, dil):
@@ -99,13 +150,14 @@ class Net(nn.Module):
         s.norm = nn.LayerNorm(d)
         s.q, s.k, s.clear = nn.Conv2d(a.w0, 128, 1), nn.Linear(d, 128), nn.Parameter(torch.randn(128) * 0.02)
         s.rgb = nn.Linear(d, 3 * (NONE + 1))
+        head = (lambda k: TreeHead(d, k)) if a.tree else (lambda k: nn.Linear(d, k + 1))  # a code or CLEAR
         if a.pk:  # made last, so the net without a plan initialises as before
             s.plan = nn.Embedding(a.pk + 3, d)       # code, CLEAR (pk), OUT (pk + 1), hidden (pk + 2)
-            s.phead = nn.Linear(d, a.pk + 1)         # a code or CLEAR
+            s.phead = head(a.pk)
         assert not a.pyr or len(a.pyr_w) == len(a.pyr) + 1 and a.pal_w, "a pyramid draws in phases (pyr_w, pal_w)"
         if a.pyr:  # the pyramid's coarser levels, the same three extra tokens each
             s.pyr = nn.ModuleList(nn.Embedding(k + 3, d) for k in a.pyr)
-            s.pyrhead = nn.ModuleList(nn.Linear(d, k + 1) for k in a.pyr)
+            s.pyrhead = nn.ModuleList(head(k) for k in a.pyr)
         if a.soft:  # made last and zero, so a net forked from one without them starts as it was
             s.spx = nn.Conv2d(K + 1, a.w0, 1)
             s.spc = nn.ModuleList(nn.Linear(NONE + 1, d) for _ in range(3))
@@ -130,6 +182,12 @@ class Net(nn.Module):
         """-> [(embedding, head, codes)] the plan's levels, coarsest first, the 8 px plan last"""
         a = s.arch
         return [*zip(s.pyr, s.pyrhead, a.pyr), (s.plan, s.phead, a.pk)] if a.pyr else [(s.plan, s.phead, a.pk)]
+
+    def set_tree(s, cens):
+        """arch.tree: each level's tree from its (K, D) centres, coarsest first (pca_tree()); a checkpoint's own trees,
+        loaded after, take its place, so a run keeps the trees it started with"""
+        for (_, h, _), c in zip(s.levels(), cens):
+            h.leaf.copy_(pca_tree(c.cpu()))
 
     def word_tokens(s, sig, ct, cg, n0):
         """-> (word tokens (b, n', d), each block's additive attention bias (depth, b, heads, 1, n0 + n'), each block's
@@ -330,28 +388,10 @@ def pyramid(plan, cen, lvls, pk):
     return out
 
 
-def soft_targets(cens, tau):
-    """-> [(K + 1, K + 1)] a level's soft targets (Train.soft_plan): row i spreads code i's mass over the level's codes
-    by softmax(cos(c_i, c_j) / TAU), CLEAR (the last class) kept one-hot. CENS: each level's (K, D) unit centres,
-    coarsest first. A code's near neighbours in centre space draw nearly the same image, so CE against a one-hot
-    counts a near miss as a full miss; the cost is that the optimum is the data's distribution smeared by the same
-    kernel, so a draw picks a neighbour more often (a small TAU keeps the smear to the nearest few)"""
-    out = []
-    for C in cens:
-        C = F.normalize(C.float(), dim=-1)
-        k = len(C)
-        t = torch.zeros(k + 1, k + 1, device=C.device)
-        t[:k, :k] = torch.softmax(C @ C.T / tau, 1)
-        t[k, k] = 1.0
-        out.append(t)
-    return out
-
-
-def _ce(out, m, pal, x, palx, plan, planx, use, levels, soft=None):
-    """-> (gs, lvs, pa, sq): loss()'s per-row reads of one forward OUT. GS: (row CE, row has a hidden token read) for
+def _ce(out, m, pal, x, palx, plan, planx, use, levels):
+    """-> (gs, lvs, pa): loss()'s per-row reads of one forward OUT. GS: (row CE, row has a hidden token read) for
     the pixels, the palette by token and, with a plan, the plan group (its levels' mean); LVS the same for each level;
-    PA the palette's row CE by pixel (pal_area's); SQ each level's row CE against SOFT's targets (soft_targets()), or
-    None"""
+    PA the palette's row CE by pixel (pal_area's)"""
     lg, cl, pl = out
     up, uc, uq = (u[:, None, None] for u in use) if use is not None else (True, True, True)
     lg = lg.masked_fill(~allowed(pal)[:, None, None], -1e4)
@@ -365,19 +405,17 @@ def _ce(out, m, pal, x, palx, plan, planx, use, levels, soft=None):
                                                                  torch.ones(len(m), m[0].numel(), device=m.device))
     w = n[:, :K, None] * hc  # a hidden channel token, by the pixels its slot colours
     pa = (cc * w).sum((1, 2)) / w.sum((1, 2)).clamp(min=1e-6)  # 0 where no used slot is hidden, as mean() reads
-    lvs, sq = [], []
-    for i, (lq, q, qx, (_, _, k)) in enumerate(zip(_lv(pl), _lv(plan), _lv(planx), levels)):
+    lvs = []
+    for lq, q, qx, (_, _, k) in zip(_lv(pl), _lv(plan), _lv(planx), levels):
         hq, lp = (qx == k + 2) & uq, lq.permute(0, 3, 1, 2).float()
         lvs.append(mean(F.cross_entropy(lp, q.clamp(max=k), reduction="none"), hq))
-        if soft is not None:
-            sq.append(mean(F.cross_entropy(lp, soft[i][q.clamp(max=k)].permute(0, 3, 1, 2), reduction="none"), hq)[0])
     if lvs:
         gs.append((sum(v for v, _ in lvs) / len(lvs), torch.stack([h for _, h in lvs]).any(0)))
-    return gs, lvs, pa, sq or None
+    return gs, lvs, pa
 
 
 def loss(net, m, pal, x, palx, sig, taste, geo, per=False, plan=None, planx=None, use=None, lvw=(), neg=None,
-         sc=None, pal_area=0.0, soft=None):
+         sc=None, pal_area=0.0):
     """each group's mean CE over its hidden tokens, the groups weighted alike; a pyramid's levels are one group (their
     mean), each level's CE after the three for the log. The parts (and PER's rows) read only rows with a group's
     token hidden (NaN else): a row with none adds no gradient, and averaging its 0 in would read a rarely hidden
@@ -391,26 +429,24 @@ def loss(net, m, pal, x, palx, sig, taste, geo, per=False, plan=None, planx=None
     pixels on its slot, the rest by token as before. By token, slot 0 (the commonest colour, often half the image) is
     3 of 192 tokens, ~0.5% of a phase A row's loss, so the dominant colour a caption names trains slowly
     (words_pal.py, todo 222); by pixel the term is the colour error the image shows. The token share keeps the
-    unused slots' NONE (the colour count) and the small slots trained.
-    SOFT (the training loss only, soft_targets()): each level's CE against its soft targets; the parts, PER and NEG
-    read the hard CE, so runs stay comparable"""
+    unused slots' NONE (the colour count) and the small slots trained."""
     fw = lambda x, palx, sig, taste, geo, planx, sc: net(x, palx, sig, taste, geo, planx, *(() if sc is None else (sc,)))
     out = fw(x, palx, sig, taste, geo, planx, sc)
     levels = net.levels() if out[2] is not None else []
-    gs, lvs, pa, sq = _ce(out, m, pal, x, palx, plan, planx, use, levels, soft)
+    gs, lvs, pa = _ce(out, m, pal, x, palx, plan, planx, use, levels)
     rows = [torch.where(h, v, float("nan")) for v, h in gs + (lvs if len(lvs) > 1 else [])]
     if per:
         return rows
     tot = gs[0][0].mean() + gs[1][0].mean()
     if pal_area:  # only the training loss, as LVW: the parts and held() read the palette by token
         tot = tot + pal_area * (pa.mean() - gs[1][0].mean())
-    if lvs:  # the plan group: its levels' mean, each by LVW (the training loss only) and against SOFT's targets
+    if lvs:  # the plan group: its levels' mean, each by LVW (the training loss only)
         ws = tuple(lvw) + (1.0,) * (len(lvs) - len(lvw))
-        tot = tot + sum(w * v.mean() for w, v in zip(ws, sq or [v for v, _ in lvs])) / len(lvs)
+        tot = tot + sum(w * v.mean() for w, v in zip(ws, [v for v, _ in lvs])) / len(lvs)
     if neg is not None:
         ix, sn, terms = neg
         cut = lambda v: [u[ix] for u in v] if isinstance(v, list) else v[ix]
-        go, _, pao, _ = _ce(fw(x[ix], palx[ix], sn, taste[ix], geo[ix], cut(planx),
+        go, _, pao = _ce(fw(x[ix], palx[ix], sn, taste[ix], geo[ix], cut(planx),
                                None if sc is None else (sc[0][ix], sc[1][ix], [u[ix] for u in sc[2]])),
                             m[ix], pal[ix], x[ix], palx[ix], cut(plan), cut(planx),
                             [u[ix] for u in use] if use is not None else None, levels)
@@ -941,8 +977,6 @@ class Train:
                                  # the palette: every channel), where the caption is all it has beside the coarse codes
                                  # drawn before it; a coarse level drawn, the finer ones should follow it, not the
                                  # caption (owner 2026-12-16; one3_front_gap.py reads the gaps it pushes)
-    soft_plan: float = 0.0    # with arch.pyr: the plan levels' training CE against soft targets at this temperature on
-                              # their centres' cosine (soft_targets()); 0 one-hot (owner 2026-12-19, todo 219)
     text: str = "text"        # the caption segments: text (v3_side) or text2 (v3_text2.py: rejected florence2, idf tags)
     pw: tuple = ()            # a kept part's weight, title, view, desc, tags, author; () all 1 (v3_cap_mix.py)
     crop_text: float = 0.0    # 1: a window's image vector and caption come from its own pixels (Data.crops); 0 its source's
@@ -1228,13 +1262,9 @@ def main():
         D.lean(r.cap_share)
         print(f"captioned rows: {r.cap_share:.0%} of the draws from the {len(D.cap_k[0]) + len(D.cap_k[1])} "
               f"captioned ones" + ("" if D.cap_hi is None else f" ({len(D.cap_hi)} of the taste tilt's)"), flush=True)
-    tq = None
-    if r.soft_plan:
-        assert r.arch.pyr, "soft_plan reads the pyramid's centres"
-        tq = soft_targets([*D.lv, D.cen], r.soft_plan)
-        print(f"soft plan targets at {r.soft_plan}: a code keeps " + ", ".join(
-            f"{t[:-1, :-1].diagonal().mean():.2f}" for t in tq) + " of its mass, coarsest level first", flush=True)
     net = Net(r.arch).to(dev)
+    if r.arch.tree:  # before the EMA's copy; a resumed or forked checkpoint's trees replace these
+        net.set_tree([*D.lv, D.cen])
     net.grad_ckpt = args.grad_ckpt
     ema = torch.optim.swa_utils.AveragedModel(net, multi_avg_fn=torch.optim.swa_utils.get_ema_multi_avg_fn(r.ema))
     heads = {id(p) for p in net.pyrhead.parameters()} if r.head_lr else set()  # the coarse levels' heads
@@ -1304,7 +1334,7 @@ def main():
                 with torch.no_grad():
                     sc = soft(*fwd(x, palx, sig, taste, geo, planx), x, palx, planx, allowed(pal))
             lo, parts = loss(fwd, m, pal, x, palx, sig, taste, geo, plan=plan, planx=planx, use=use, lvw=r.lvw,
-                             neg=neg, sc=sc, pal_area=r.pal_area, soft=tq)
+                             neg=neg, sc=sc, pal_area=r.pal_area)
         scaler.scale(lo / B["acc"]).backward()
         nt = bool(r.contrast) + bool(r.contrast_pal)
         if nt and neg is None:  # the gaps' slots kept, so the parts stack
