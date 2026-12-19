@@ -22,7 +22,9 @@ awk '{print $1, $2, ($3 == "" ? "-" : $3)}' /content/urls.txt | xargs -n3 -P8 sh
 ph "downloaded $(du -sh /content/dl | cut -f1)"
 mkdir -p /content/v3
 for f in /content/dl/data/v3/*; do
-  case $f in *.part000) n=$(basename ${f%.part000}); cat /content/dl/data/v3/$n.part* > /content/v3/$n && rm /content/dl/data/v3/$n.part*;;
+  # part by part, each gone once appended: the disk holds the data once plus a part, not the largest file twice
+  case $f in *.part000) n=$(basename ${f%.part000}); : > /content/v3/$n
+                        for p in /content/dl/data/v3/$n.part*; do cat $p >> /content/v3/$n && rm $p; done;;
              *.part[0-9][0-9][0-9]) ;;
              *) [ -f $f ] && mv $f /content/v3/;; esac
 done

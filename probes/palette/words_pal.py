@@ -50,6 +50,9 @@ STATES = ("front", "plan")
 def per_slot(net, m, pal, plan, sig, taste, geo, a, state, B=16, keep_ev=False):
     """-> (ce (n, K) mean channel CE of each slot, dist (n, K) predicted colour's RGB distance, none_ce (n, K) the
     NONE CE): the palette wholly hidden, the pixels too, the plan hidden (front) or real (plan)"""
+    dv = next(net.parameters()).device  # the card when there is one: a T4 beside a trainer, not its CPU cores
+    m, pal, sig, taste, geo = (x.to(dv) for x in (m, pal, sig, taste, geo))
+    plan = [q.to(dv) for q in plan]
     ks = [*a.pyr, a.pk]
     planx = [torch.where(q == k + 1, q, k + 2) for q, k in zip(plan, ks)] if state == "front" else list(plan)
     xh, ph = torch.where(m == O.PAD, O.PAD, O.MASK), torch.full_like(pal, O.CMASK)
@@ -59,10 +62,10 @@ def per_slot(net, m, pal, plan, sig, taste, geo, a, state, B=16, keep_ev=False):
         _, cl, _ = net(xh[sl], ph[sl], sig[sl], taste[sl], geo[sl], [q[sl] for q in planx])
         ces.append(F.cross_entropy(cl.permute(0, 3, 1, 2), pal[sl], reduction="none").mean(-1))  # (b, K)
         p = cl[..., :O.NONE].float().softmax(-1)  # each channel's value given it is a colour
-        ev = (p * torch.arange(O.NONE, dtype=p.dtype)).sum(-1)  # (b, K, 3)
+        ev = (p * torch.arange(O.NONE, dtype=p.dtype, device=dv)).sum(-1)  # (b, K, 3)
         ds.append((ev - pal[sl].clamp(max=255).float()).norm(dim=-1))
         evs.append(ev)
-    return torch.cat(ces).numpy(), torch.cat(ds).numpy(), torch.cat(evs).numpy() if keep_ev else None
+    return torch.cat(ces).cpu().numpy(), torch.cat(ds).cpu().numpy(), torch.cat(evs).cpu().numpy() if keep_ev else None
 
 
 LEX = {"black": (0, 0, 0), "white": (255, 255, 255), "grey": (128, 128, 128), "gray": (128, 128, 128),
@@ -114,7 +117,7 @@ def ceiling(D, enc, bench_rows, n, B=64):
         for i in range(0, len(caps), B):
             h = enc(caps[i:i + B]).float()
             on = (h.abs().sum(-1) > 0).float()[..., None]
-            out.append(((h * on).sum(1) / on.sum(1).clamp(min=1)).numpy())
+            out.append(((h * on).sum(1) / on.sum(1).clamp(min=1)).cpu().numpy())
         return np.concatenate(out)
 
     def target(rr):
@@ -190,7 +193,9 @@ def main():
         return
     T = texts(D, rows)
     from pad.gen.words import Encoder
-    enc = Encoder("cpu")
+    from pad.util import device
+    dev = device()
+    enc = Encoder(dev)
     W = {k: enc(T[k]) for k in MODES}
     C = ceiling(D, enc, rows, a.ceiling) if a.ceiling else None
     if C is not None:
@@ -198,9 +203,10 @@ def main():
     del enc
     m, pal, _, taste, geo, plan = D.batch(rows, np.random.default_rng(0), flip=False)
     ck = torch.load(a.ckpt, map_location="cpu", weights_only=False)
-    net = O.Net(rw.arch).eval()
+    net = O.Net(rw.arch).eval().to(dev)
     net.load_state_dict({k.removeprefix("module.").removeprefix("_orig_mod."): v for k, v in ck[a.weights].items()
                          if k != "n_averaged"})
+    net.to(dev)
     step, t = ck.get("step"), ck.get("t")
     del ck
     used = (pal < O.NONE).all(-1).numpy()  # (n, K): the slots the image uses

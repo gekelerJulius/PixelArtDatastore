@@ -265,8 +265,8 @@ def run(out, train_s, recipe, net, ema, opt, *, step, evaluate, plateau=0.0, pat
         do_eval()
     next_probe = t + PROBE_EVERY
     done = min(last_eval_s(out), t)  # from the log, not t: a kill between an eval's save and its line would skip that eval
-    if not fork_eval and init and done < 0:
-        done = t // EVAL_EVERY * EVAL_EVERY
+    if not fork_eval and init and done < 0:  # the parent's last scheduled point, EVAL_FIRST one of them, counts as read
+        done = max(t // EVAL_EVERY * EVAL_EVERY, EVAL_FIRST if t >= EVAL_FIRST else -1)
     next_ev = EVAL_FIRST if done < EVAL_FIRST else (done // EVAL_EVERY + 1) * EVAL_EVERY
     last_save, run_loss = t, 0.0
     net.train()

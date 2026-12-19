@@ -7,16 +7,18 @@ the files it keeps current on the VM. Every runtime stops at the run's END, when
 controller exits.
 Usage: hf_ctl.py BASE  |  hf_ctl.py --adopt SESSION GPU  (take over a runtime already staging or running)"""
 import os, re, subprocess, sys, time
-from huggingface_hub import HfApi, CommitOperationAdd
+from huggingface_hub import CommitOperationAdd
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from hf_push import REPO, commit
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get("PAD_HF_WORK", "/tmp/pad_hf")  # code.tgz goes here; signed links and sync parts are written here
-REPO, RUN = "slasher366/pad-runs", "one3_pyr13_colab"; M = f"/content/mirror/runs/{RUN}"
+RUN = "one3_pyr13_colab"; M = f"/content/mirror/runs/{RUN}"
 STAGE_S, GPUS, RS = 4200, os.environ.get("PAD_GPUS", "L4 T4").split(), os.environ.get("PAD_RUN", "run13.sh")
 TRAIN = "pad.gen.one3|one3_ladder"  # a run script's trainers: what counts as the run being alive
 # LOCAL=REMOTE pairs kept current on the VM: each newer local copy is uploaded aside and renamed into place, and the
 # run reads it again on its own (one3's caption cache, which grows under a words run as the captioner goes on)
 KEEP, kept = [kv.split("=", 1) for kv in os.environ.get("PAD_KEEP", "").split()], {}
-api = HfApi(token="proxy-injected"); env = dict(os.environ, PYTHON_KEYRING_BACKEND="keyrings.alt.file.PlaintextKeyring")
+env = dict(os.environ, PYTHON_KEYRING_BACKEND="keyrings.alt.file.PlaintextKeyring")
 cur, gpu, k = None, None, 0
 def log(*a): print(time.strftime("%m-%d %T"), *a, flush=True)
 def sh(cmd, t=600):
@@ -79,20 +81,8 @@ def sync(base):
             log("sync miss", p); now[p] = base.get(p); continue  # mid-write or gone: next round
         ops.append(CommitOperationAdd(f"{RUN}/{p}", loc))
     if not ops: return {p: v for p, v in now.items() if v is not None}, False
-    try:
-        api.create_commit(REPO, operations=ops, commit_message=f"sync {len(ops)} files")
-    except Exception as e:  # a 429 or a dropped connection: keep watching, the next round sends them again
-        log("commit failed", str(e)[:200]); return base, False
+    if not commit(ops, log): return base, False
     paths = [o.path_in_repo.split("/", 1)[1] for o in ops]
-    try:
-        if any(p.endswith(".pt") for p in paths):
-            api.super_squash_history(REPO)
-            # a squash only unreferences the old checkpoints: their LFS blobs keep counting against the 100 GB private
-            # limit until deleted (it filled on 2026-12-17 with 49 old last.pt), so the unreferenced ones go too
-            live = {f.lfs.sha256 for f in api.repo_info(REPO, files_metadata=True).siblings if f.lfs}
-            old = [f for f in api.list_lfs_files(REPO) if f.file_oid not in live]
-            if old: api.permanently_delete_lfs_files(REPO, old, rewrite_history=False)
-    except Exception as e: log("squash failed", str(e)[:200])
     log("synced", ", ".join(paths))
     for o in ops: os.remove(o.path_or_fileobj)
     return {p: v for p, v in now.items() if v is not None}, any(p.endswith("/last.pt") for p in paths)

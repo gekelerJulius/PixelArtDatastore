@@ -205,6 +205,15 @@ def test_a_fork_without_its_read_evals_on_the_parents_clock_also_after_a_resume(
     assert first["step"] > parent["step"]
 
 
+def test_a_fork_past_the_first_eval_with_its_evals_spaced_out_does_not_eval_at_once(tmp_path, monkeypatch):
+    run(tmp_path / "a", train_s=7)  # the parent's clock is past EVAL_FIRST (5)
+    monkeypatch.setattr(H, "EVAL_EVERY", 100)  # the evals done elsewhere (kg_session.py's second card)
+    net, ema, opt, step, evaluate, log = toy(tmp_path / "b")
+    H.run(str(tmp_path / "b"), 9.5, {"a": 1}, net, ema, opt, step=step, evaluate=evaluate,
+          init=str(tmp_path / "a" / "last.pt"), fork_eval=False)
+    assert len(log) == 1  # the end's eval alone, not one at the first step for the EVAL_FIRST the parent passed
+
+
 def test_a_fork_splits_one_optimiser_group_and_keeps_each_parameters_moments():
     net = torch.nn.Sequential(torch.nn.Linear(3, 4), torch.nn.Linear(4, 2))
     a = torch.optim.AdamW(net.parameters(), 1e-3)
