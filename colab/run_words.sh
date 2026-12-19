@@ -45,7 +45,8 @@ case ${LEG:-run4} in
     # (one3_tree_grow.py), on to run4's own end and decay, so it pairs with run4's session 3 on Kaggle: the held plan
     # CE is an exact likelihood under either head. One T4 trains and evals: the held CE every 10 train-min, one
     # draw eval at the end
-    tree) TP=$W/run4/last.pt; INIT=${INIT:-$W/tree_grown.pt}; X+=(--set train.arch.tree=true)
+    # (TP: a server-side copy of run4/last.pt at that point on HF, so a VM staged after run4 ends forks the same one)
+    tree) TP=$W/tree_init.pt; INIT=${INIT:-$W/tree_grown.pt}; X+=(--set train.arch.tree=true)
           HN=84.00144251121415; DEC=0.03571367241222675; EVERY=1000000; END_EVAL=1
           [ -f $INIT ] || { [ "$($PY -c "import torch; print(torch.load('$TP', map_location='cpu',
               weights_only=False)['step'])")" = 225067 ] && $PY probes/palette/one3_tree_grow.py $TP $B/tgrown.pt \
