@@ -33,8 +33,11 @@ def inputs(n):
         "PAD_EV_MIN", "120"), "RECIPE": os.environ["PAD_RECIPE"], "DRAW": os.environ["PAD_DRAW"]}
     open(f"{d}/session.env", "w").write("".join(f"{k}={v}\n" for k, v in env.items()))
     json.dump({"title": "pad-train-in", "id": DS, "licenses": [{"name": "other"}]}, open(f"{d}/dataset-metadata.json", "w"))
-    new = "access" in kg(f"datasets status {DS}", 120)  # "You don't have access": none yet, the name is ours
-    log("dataset", kg(f"datasets create -p {d}" if new else f"datasets version -p {d} -m session{n}", 1800).strip()[-150:])
+    new = "have access" in kg(f"datasets status {DS}", 120)  # "You don't have access": none yet, the name is ours
+    o = kg(f"datasets create -p {d}" if new else f"datasets version -p {d} -m session{n}", 1800).strip()
+    log("dataset", o[-150:])
+    if "being created" not in o: return False  # else the push mounts the last version, its links hours old
+    time.sleep(30)
     for _ in range(60):  # ready before the push, or the kernel mounts the last version, links an hour old
         if "ready" in kg(f"datasets status {DS}", 120): return True
         time.sleep(20)

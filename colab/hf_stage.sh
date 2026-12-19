@@ -14,7 +14,7 @@ cd /content/PixelArtDatastore
    imagehash einops timm open-clip-torch kornia scikit-image prdc zstandard faiss-cpu loky psutil numba \
    opencv-python-headless omegaconf >> /content/pip.log 2>&1; ph "pip done rc=$?") &
 (apt-get -qq install -y zstd >/dev/null 2>&1; ph "zstd rc=$?") &
-mkdir -p /content/dl && tar -xf /content/small.tar -C /content/dl
+mkdir -p /content/dl && { [ ! -f /content/small.tar ] || tar -xf /content/small.tar -C /content/dl; }  # Kaggle hands it unpacked
 # 8 streams: one signed-URL stream ran ~37 MB/s
 : > /content/dl_fail.txt
 awk '{print $1, $2, ($3 == "" ? "-" : $3)}' /content/urls.txt | xargs -n3 -P8 sh /content/PixelArtDatastore/colab/hf_fetch.sh

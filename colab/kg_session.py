@@ -23,7 +23,11 @@ def finish(why):
         shutil.copy(f, f"{KO}/out/")
     raise SystemExit(0)
 os.makedirs("/content", exist_ok=True)
-for f in os.listdir(IN): shutil.copy(f"{IN}/{f}", "/content/")
+for f in os.listdir(IN):
+    if os.path.isdir(f"{IN}/{f}"):  # Kaggle unpacks an uploaded archive: small.tar arrives as small/, into place here
+        src = f"{IN}/{f}/{f}" if os.path.isdir(f"{IN}/{f}/{f}") else f"{IN}/{f}"
+        shutil.copytree(src, "/content/dl", dirs_exist_ok=True); log(f, "->", "/content/dl:", os.listdir("/content/dl"))
+    else: shutil.copy(f"{IN}/{f}", "/content/")
 sh("chmod +x /content/*.sh; /content/stage.sh")
 st = open("/content/stage.log").read()
 log("stage:", st.strip().splitlines()[-3:])
