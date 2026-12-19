@@ -1,0 +1,34 @@
+# Deploys colab/modal_app.py (the Modal training backend) when it changes on the working branch. The control side
+# can not deploy it: its proxy carries no gRPC, which the modal client speaks. Needs the repository secrets
+# MODAL_TOKEN_ID and MODAL_TOKEN_SECRET; the run prints the ctl endpoint's address.
+name: modal deploy
+on:
+  push:
+    branches: [claude/gallant-galileo-is4bu9]
+    paths: [colab/modal_app.py, .github/workflows/modal-deploy.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - id: check  # until the owner adds the Modal secrets a push skips the deploy rather than failing it
+        run: |
+          if [ -n "$MODAL_TOKEN_ID" ]; then echo "ok=1" >> "$GITHUB_OUTPUT"; else echo "::notice::no Modal token yet"; fi
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      - if: steps.check.outputs.ok == '1'
+        uses: actions/checkout@v4
+      - if: steps.check.outputs.ok == '1'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: steps.check.outputs.ok == '1'
+        run: pip install "modal==1.7.1" fastapi
+      - if: steps.check.outputs.ok == '1'
+        run: modal deploy colab/modal_app.py
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
