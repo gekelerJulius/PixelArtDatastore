@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get("PAD_HF_WORK", "/tmp/pad_hf")  # code.tgz goes here; signed links and sync parts are written here
 RUN = "one3_pyr13_colab"; M = f"/content/mirror/runs/{RUN}"
 STAGE_S, GPUS, RS = 4200, os.environ.get("PAD_GPUS", "L4 T4").split(), os.environ.get("PAD_RUN", "run13.sh")
-TRAIN = "pad.gen.one3|one3_ladder"  # a run script's trainers: what counts as the run being alive
+TRAIN = f"[/]content/{RS}"  # the run is alive while its script runs, whatever step it is on (a grow, an eval)
 # LOCAL=REMOTE pairs kept current on the VM: each newer local copy is uploaded aside and renamed into place, and the
 # run reads it again on its own (one3's caption cache, which grows under a words run as the captioner goes on)
 KEEP, kept = [kv.split("=", 1) for kv in os.environ.get("PAD_KEEP", "").split()], {}
@@ -122,7 +122,7 @@ def launch(s):
     if running(s): log("already running on", s); return
     ex(f"cd /content; ({os.environ.get('PAD_RUN_ENV', '')} D=/content/mirror PAD_SAVE_S=900 setsid nohup /content/{RS} "
        "> /content/run.out 2>&1 < /dev/null &)", s=s)
-    time.sleep(90); log("launched on", s, ":", ex("tail -2 /content/run.log; pgrep -f pad.gen.one3 | head -1", s=s).strip())
+    time.sleep(90); log("launched on", s, ":", ex(f"tail -2 /content/run.log; pgrep -f '{TRAIN}' | head -1", s=s).strip())
 def bringup():
     """the cards in GPUS order, every 5 min until one stages; returns its listing"""
     global cur, gpu
