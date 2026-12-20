@@ -199,3 +199,15 @@ the shared prefix. That is the partial credit soft targets gave, with the optimu
   the end.
 - **Yardstick:** held plan CE per level at matched train-min against run4's probe lines, and the end eval's follow
   and `cap_dino_fd32` against run4's end.
+
+**run4's end (2026-12-20, step 227074, 5040 train-min, after the decay):** follow top5 .160, top1 .055, DINO FD32
+29.80, CLIP FD32 9.93, struct AUC .741, stat gap .728; held pix / pal / plan CE .168 / 1.137 / 1.008. Against the
+three evals before it (4690-4928), follow is up and DINO FD32 and stat gap are down by about one noise width each,
+and held CE is flat through the decay (the 10-min held probe rose by 0.001 an hour). The decay bought nothing
+measurable.
+
+**run5's gate bars (set 2026-12-20):** `one3_front_gap.py` paired by row from run3's end (4320 train-min) to run4's
+last.pt at 4615 moved the gaps by plan +0.047 [+0.016, +0.078], pal0 +0.025 [+0.011, +0.041], pal2 +0.026
+[+0.013, +0.039]. That drift over 295 train-min, scaled to 30, is the bar:
+`PAD_GATE_MIN=plan:0.005,pal0:0.0025,pal2:0.0026`, at `PAD_GATE_AT=5070`, against run4's end. run5 went to
+Kaggle at 03:24.
