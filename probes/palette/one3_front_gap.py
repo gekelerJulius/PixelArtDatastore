@@ -51,7 +51,7 @@ def gaps(net, D, rows, r, cap, bs=16):
                 s = slice(i, i + bs)
                 with torch.autocast(m.device.type, O.amp_dtype(m.device.type), enabled=m.device.type == "cuda"):
                     f = net(xh[s], ph[s], c[s], taste[s], geo[s], [q[s] for q in qx])
-                    gs, lvs, pa, _ = O._ce(f, m[s], pal[s], xh[s], ph[s], [q[s] for q in plan], [q[s] for q in qx],
+                    gs, lvs, pa = O._ce(f, m[s], pal[s], xh[s], ph[s], [q[s] for q in plan], [q[s] for q in qx],
                                           [u[s] for u in use], net.levels())
                 tok = gs[1][0]
                 parts.append(torch.stack([gs[2][0], *[v for v, _ in lvs]], 1) if name == "plan" else
