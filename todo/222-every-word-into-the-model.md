@@ -39,6 +39,8 @@ cost ~150 CU, so the free T4s do it.
 **The plateau** (2026-12-21) is [part 2](222-every-word-into-the-model/02-the-plateau.md): every draw metric,
 held CE and the caption's likelihood pull flat since run3's end, the step noise at the batch, run5's contrastive
 terms and the tree leg read, the pixel stage's hole fills, and the home card's next run (a trunk twice as deep).
+[Part 3](222-every-word-into-the-model/03-the-home-card.md) is the handoff that starts it on the home box, with the
+home store's captions for the whole rows the Kaggle captioner did not reach.
 
 **The runs** are in [part 1](222-every-word-into-the-model/01-the-runs.md): the fork gate, the first leg, run2,
 run3, the captioning jobs, and the ladders and probes. Where it stands on 2026-12-19: all 804,110 captions are merged

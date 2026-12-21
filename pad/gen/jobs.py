@@ -11,6 +11,7 @@ A job is a TOML file in scratchpad/jobs/queue/ (`add` validates and copies it th
     init = "scratchpad/linksrp3/best.pt"  # copied to out/last.pt when that is missing (a fork)
     after = ["mapT1"]                   # runs once these are done; a failed or skipped one skips it
     gates = [{metrics = "scratchpad/x/metrics.jsonl", tag = "s512_T1.0", key = "dino_fd32", max = 8.3}]
+                                        # (or a harness probe.jsonl, whose lines are flat: key = "held")
     mem_gb = 48                         # the scope's MemoryMax; a cpu job also waits for that much MemAvailable
     est_min = 150                       # for the ETA in `ls`
     note = "what it tells us"
@@ -90,7 +91,9 @@ def parse(d, where="spec"):
 
 
 def last_metrics(path, tag=None):
-    """the last eval line of a metrics.jsonl (optionally with this tag), or a metrics.json; None when there is none"""
+    """the last eval line of a metrics.jsonl (optionally with this tag), or a metrics.json; None when there is none.
+    A line with no "metrics" is read as it stands: the harness's probe.jsonl, the held CE every 10 train-min, so a run
+    can be gated on its cheap tier at a set train time without an eval there"""
     p = ROOT / path
     if not p.exists():
         return None
@@ -98,7 +101,7 @@ def last_metrics(path, tag=None):
         return json.loads(p.read_text())
     rows = [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
     rows = [r for r in rows if tag is None or r.get("tag") == tag]
-    return rows[-1]["metrics"] if rows else None
+    return rows[-1].get("metrics", rows[-1]) if rows else None
 
 
 def gate_ok(g):

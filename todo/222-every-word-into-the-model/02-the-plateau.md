@@ -179,13 +179,17 @@ next lever is the draw's start or training on the model's own partial draws (rul
 **Not on the home card:** captioning the remaining 1.9M rows. Data is not binding (above), and Kaggle's free T4s
 do it at no cost once the weekly quota resets. The tree leg finishes on free Colab if a T4 comes.
 
-**To start it** (home machine, after `systemctl --user stop pad-pipeline.scope`):
-1. Fetch `v3/caps.npz` from HF `pad-data` into `scratchpad/v3/`. The home copy of data v3 predates the captions.
-   Fetch run4's `last.pt` from `pad-runs` (`one3_pyr13_colab/words/run4/`).
-2. Grow it: `probes/palette/one3_grow.py RUN4_LAST.pt scratchpad/one3_words_deep/grown.pt --old
-   pad/gen/recipes/one3_words.toml --recipe pad/gen/recipes/one3_words_deep.toml`.
-3. Train under `./gpu-job.sh`: `.venv/bin/python -m pad.gen.one3 pad/gen/recipes/one3_words_deep.toml --out
-   scratchpad/one3_words_deep/run --init scratchpad/one3_words_deep/grown.pt --no-fork-eval --hours H0+FH --fit
-   --compile --set train.lr=1.2e-4 --set train.decay=D --draw "ps=2,tend=0.6,pclock=1,asteps=16,carry=0,cfg=2"
-   --eval-every 120`. H0 is 84.0 h, run4's end (5040 train-min). D is the last quarter of FH, as
-   `colab/run_words.sh` sets it.
+**To start it** ([part 3](03-the-home-card.md) is the step-by-step handoff; the home box, from the repo checkout on this
+branch, `uv sync`ed, logged in with `hf auth login`
+under a write token): `colab/home_deep.sh 12`. It
+- checks data v3 file by file against `pad-data`'s manifest sha256 and fetches what differs, and HF's caption cache
+  as `caps_hf.npz`, from which it writes the run's `caps.npz`, with the store's captions added under `STORE_CAPS`
+  (part 3); a replaced home file is moved aside, never deleted (`colab/home_fetch.py`);
+- fetches run4's `last.pt` from `pad-runs` and grows it to 24 blocks on CPU (`one3_grow.py`), checking it is step
+  227074;
+- queues three jobs on the card queue (`pad/gen/jobs.py`), which stops `pad-pipeline.scope` for them and restarts it
+  after: `words_deep_a`, the first 2 train-h at constant LR; `words_deep_b`, on to 12 train-h past run4 with the
+  last quarter annealed, gated on a's last held probe below 2.315 (a job gate now reads a flat `probe.jsonl`); and
+  `words_deep_sync`, which mirrors the run folder to `pad-runs` `one3_pyr13_colab/words/deep` every 10 minutes
+  (`last.pt` every 2 h), so the cloud session reads the evals. The LR is a function of train time over `--hours`, so a
+  then b is the one run.

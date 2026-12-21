@@ -124,6 +124,17 @@ def test_gates_read_metrics_jsonl(q):
     assert status(r, "t100") == "skipped" and card.started[-1] == "s100"
 
 
+def test_gates_read_a_flat_probe_jsonl(q):
+    r, card, add, tmp = q
+    m = tmp / "probe.jsonl"
+    add(name="a")
+    add(name="go", after=["a"], gates=[{"metrics": str(m), "key": "held", "max": 2.315}])
+    r.tick()
+    m.write_text("".join(json.dumps({"train_min": t, "held": h}) + "\n" for t, h in [(5150, 2.33), (5160, 2.31)]))
+    card.end(r, "a"); r.tick()
+    assert card.started[-1] == "go"
+
+
 def test_eval_events_and_init_copy(q):
     r, card, add, tmp = q
     out = tmp / "run"
