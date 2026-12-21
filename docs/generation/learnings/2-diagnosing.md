@@ -104,3 +104,9 @@
   wrong colours inside them; once B stopped painting those, the lost lines were a pure loss. Stack wins only after
   reading each one on the new chain.
   [34](../palette-index/coarse-to-fine/8-any-vs-raster/34-b-cooled-and-the-sampler-resweep.md)
+- **100. A plateau that survives a decay to 0, with the batch near its critical size, is the net's: read the noise
+  scale before buying steps or batch.** After run3 the words model's draw metrics and held CE sat flat for 1,080
+  train-min (follow top5 +.005 [−.025, +.034] per 1,000 train-min); run4's decay to 0 moved none of it. B_simple
+  read 71 (≥ 33) at run5's constant LR against a batch of 64, and at run4's annealed end the mean gradient was below
+  what 128 rows resolve (B ≥ 266). Train and held CE sat together. [todo
+  222](../../../todo/222-every-word-into-the-model/02-the-plateau.md)

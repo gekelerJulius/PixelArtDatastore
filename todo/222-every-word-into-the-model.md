@@ -36,6 +36,10 @@ transformers engine's word for word (fp16 rounding moves the rest). An L4 on vLL
 256 sequences, q4 at 256; 1,057 at 256 px), all at 100% utilisation: at its measured 2.73 CU an hour, 2.7M rows would
 cost ~150 CU, so the free T4s do it.
 
+**The plateau** (2026-12-21) is [part 2](222-every-word-into-the-model/02-the-plateau.md): every draw metric,
+held CE and the caption's likelihood pull flat since run3's end, the step noise at the batch, run5's contrastive
+terms and the tree leg read, the pixel stage's hole fills, and the home card's next run (a trunk twice as deep).
+
 **The runs** are in [part 1](222-every-word-into-the-model/01-the-runs.md): the fork gate, the first leg, run2,
 run3, the captioning jobs, and the ladders and probes. Where it stands on 2026-12-19: all 804,110 captions are merged
 (the bench and 0.298 of the training rows). run3 ended at 4320 train-min with losses and FD flat against run2, but

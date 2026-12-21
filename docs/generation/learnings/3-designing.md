@@ -121,3 +121,8 @@
   the noun that names the image: tags-only top-1 .121, idf-weighted .204; the whole mix .432 to .468 with idf tags
   and parts weighted title 1, view .3, desc 1.5, tags 1, author .5.
   [41](../palette-index/coarse-to-fine/8-any-vs-raster/41-captions-and-the-carried-map.md)
+- **98. A contrastive caption term buys the likelihood it targets, not the draws: judge it on the paired follow.**
+  run5's front-only terms (plan margin 1.5, palette 0.5) cut held front1 CE 1.425 to 1.375 and plan CE 1.008 to
+  .995 in 360 train-min. Follow top5 (.160 to .137) and DINO FD32 (29.8 to 30.9) did not move past their noise, held
+  palette CE rose .009, and the caption's pull on palette slot 0 stayed at −0.33. [todo
+  222](../../../todo/222-every-word-into-the-model/02-the-plateau.md)

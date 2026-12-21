@@ -227,3 +227,45 @@ def test_encoder_zero_rows_for_padding_and_no_text():
     assert enc(["", ""]).abs().sum() == 0 and enc(["", ""]).shape[1] == W.BUCKET
     enc.floor = W.WMAX  # --fit's trial: the longest a batch can be
     assert enc(["A dog."]).shape[1] == W.WMAX
+
+
+def test_deepen_reads_as_its_parent_and_keeps_the_moments():
+    """probes/palette/one3_grow.deepen: a words net at twice the depth, the new blocks the identity, reads exactly as
+    the shallow one (the words open and adaLN live, so the per-block tables must follow their blocks); every old
+    parameter's moments follow it by name, and the new blocks still get a gradient"""
+    from pad.gen import config
+    spec = importlib.util.spec_from_file_location("one3_grow", "probes/palette/one3_grow.py")
+    G = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(G)
+    rw = config.load("pad/gen/recipes/one3_words.toml", O.Train)
+    rw = dc.replace(rw, arch=dc.replace(rw.arch, **SMALL, words=24, detail_w=16, pk=0, pyr=(), pyr_w=(), pal_w=()))
+    torch.manual_seed(0)
+    net = O.Net(rw.arch)
+    with torch.no_grad():
+        net.wbias.normal_(0, 1.0)
+        net.ada.weight.normal_(0, 0.1)
+        net.ada_blk.normal_(0, 0.1)
+    opt = torch.optim.AdamW(net.parameters())
+    sum(p.sum() for p in net.parameters()).backward()
+    opt.step()
+    ck = {"net": net.state_dict(), "ema": torch.optim.swa_utils.AveragedModel(net).state_dict(),
+          "opt": opt.state_dict()}
+    ck, deep_r = G.deepen(ck, rw, 4)
+    deep = O.Net(deep_r.arch)
+    deep.load_state_dict(ck["net"])
+    net.eval(), deep.eval()
+    m, pal, _, taste, geo = _batch()
+    x, px, _, _ = O.hide(m, pal, np.random.default_rng(0), 3.0)
+    w = _words(2)
+    with torch.no_grad():
+        assert torch.allclose(net(x, px, w, taste, geo)[0], deep(x, px, w, taste, geo)[0], atol=1e-5)
+    o2 = torch.optim.AdamW(deep.parameters())
+    o2.load_state_dict(ck["opt"])
+    st = {n: o2.state[p] for n, p in deep.named_parameters() if p in o2.state}
+    assert torch.equal(st["blocks.2.qkv.weight"]["exp_avg"], opt.state[net.blocks[1].qkv.weight]["exp_avg"])
+    assert "blocks.1.qkv.weight" not in st and torch.equal(st["wbias"]["exp_avg"][[0, 2]],
+                                                         opt.state[net.wbias]["exp_avg"])
+    deep.train()
+    lo, _ = O.loss(deep, m, pal, x, px, w, taste, geo)
+    lo.backward()
+    assert deep.blocks[1].o.weight.grad.abs().sum() > 0 and deep.blocks[3].mlp[2].weight.grad.abs().sum() > 0

@@ -36,6 +36,7 @@ spots) → 47.
 - **88.** While held CE falls, train on through a draw slide; stop only for a strong reason.
 - **90.** Before re-weighting the easy pixels, read their share of the loss: CE already favours the hard ones.
 - **97.** A conditioned run can learn its condition while held CE and FD are flat: read the paired follow.
+- **99.** A hole redraw must spread its own passes over the hole: the schedule counts the given tokens.
 
 ## [Diagnosing a gap](learnings/2-diagnosing.md)
 
@@ -52,6 +53,7 @@ spots) → 47.
 - **96.** Re-run the oracle ladder when the condition or its ruler changes: the words model loses its caption in the
   palette.
 - **25.** Held-out CE does not show a free-running draw's errors.
+- **100.** A plateau that survives a decay to 0, with the batch near its critical size, is the net's.
 - **60.** A's remaining error is invisible to every one-step test, and shows only across the draw.
 - **68.** Redraw real holes of growing size: the smallest one the judge catches is the scale of the error.
 - **69.** A lost arm is a clue, not a verdict: list why it could have lost with the idea right before dropping it.
@@ -84,6 +86,7 @@ spots) → 47.
 - **89.** Make the first commitment one the condition can name: a small top codebook, detail added below it.
 - **91.** Keep a caption part whose subject is unverified: what it gets right outweighs what it gets wrong.
 - **93.** Weight a caption's tags by rarity: generic tags drown the one that names the image.
+- **98.** A contrastive caption term buys the likelihood it targets, not the draws: judge it on the paired follow.
 
 ## [Sampling and the draw](learnings/4-sampling.md)
 

@@ -124,3 +124,11 @@
   (−1.32 to −1.61) kept growing. Held CE averages over every mask state, most of them rich in context the caption
   cannot add to; follow and the caption-minus-none gain read the condition alone. Don't call a conditioned run
   done on its losses. [todo 222](../../../todo/222-every-word-into-the-model/01-the-runs.md)
+- **99. A hole redraw must spread its own passes over the hole.** draw() counts the given tokens in its schedule, so
+  under the eval's 32 steps at ps 2 a hole of 8 or 16 px (under 2% of a 128 x 128 image) is committed in the last
+  pass or two, all at once. Read that way, run4's fills cut the real's shapes into 1.20x (8 px) and 1.44x (16 px) the
+  regions. An eb arm (steps 64) spreads the hole's own entropy over its passes, and paired on 16 rows it fills an
+  8 px hole with 0.85x the real's regions: −0.59 [−0.83, −0.36] in log ratio against the eval sampler. Given real
+  context the model does not fragment (at 16 px, 0.57x: the cold 0.6 fill merges detail), so a one-pass fill reads the
+  sampler, not the model. [todo
+  222](../../../todo/222-every-word-into-the-model/02-the-plateau.md)
