@@ -6,22 +6,25 @@ attrs.py, over all the descriptions at once.
 """
 import base64
 import collections
+import functools
 import contextlib
 import io
+import itertools
 import json
 import os
 import time
-import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
 from PIL import Image
 
-from . import dupes, ingest
-from .db import commit_retry
-from .util import tmap, urlopen_retry
+from . import dupes, features, ingest, pg, util
+from .attrs import LLM, PARALLEL, ask
+from .db import commit_retry, connect, utcnow
+from .util import tmap
 
-# Read by the ollama and HF-chat backends only: Florence-2 is task-token driven
+# Read by the chat backends only: Florence-2 is task-token driven
 # and florence() below sends <MORE_DETAILED_CAPTION> instead, so the captioner
 # most of this corpus has never sees a word of this.
 # Subject first, and no mention of a "sprite" or a "character" anywhere in the
@@ -39,24 +42,114 @@ PROMPT = (
     "guess a character where there is none: if it is an object, a tile, an "
     "icon or a symbol, say so."
 )
+# A GIF reaches every model as a montage of its keyframes (clean.montage), and
+# a sheet as the grid `split` found, and neither said so: qwen3-vl answered
+# "four views of a pixelated character sprite" plus the grid it could see, and
+# florence2 miscounts the cells outright ("a set of nine" over 7 and over 11).
+# The geometry is known, so it is stated rather than asked, and the question
+# becomes the one only the pixels answer: what it is, and what changes.
+LAYOUT = {
+    "gif": ("This image is an animated GIF shown as {cells} keyframes, laid "
+            "out left to right and top to bottom in {rows} rows of {cols}."),
+    "sheet": "This image is a sprite sheet: {rows} rows of {cols} cells.",
+}
+FRAMES = {
+    "gif": ("First name what the animation depicts in one short noun phrase, "
+            "as concretely as you can, from the first frame. Then, in one "
+            "sentence, say what happens across the frames - the motion, action "
+            "or change - and give the viewing perspective, the art style and "
+            "the dominant colours. Do not count the frames or describe the "
+            "grid: that is already known. Do not guess a character where there "
+            "is none."),
+    "sheet": ("First name what the sheet depicts in one short noun phrase, as "
+              "concretely as you can. Then, in one sentence, say how the cells "
+              "differ (poses, directions, variants or separate objects) and give "
+              "the viewing perspective, the art style and the dominant colours. "
+              "Do not count the cells or describe the grid: that is already "
+              "known. Do not guess a character where there is none."),
+}
+
+
+def layout(grid):
+    """(kind, sentence) for a row's `meta.grid`, or None for a single image.
+
+    `cells` is only written by clean.montage, so it is what tells a GIF from a
+    sheet (groups.record_grid writes the rest of the same dict)."""
+    if not grid:
+        return None
+    g = grid if isinstance(grid, dict) else json.loads(grid)
+    kind = "gif" if "cells" in g else "sheet"
+    return kind, LAYOUT[kind].format(**g)
+
+
+# prepare() used to drop alpha on every path, so a clear background reached
+# the model as whatever RGB sat under it, and 3.7% of captions on mostly-clear
+# rows named a black or white one; stated, 0 of 134, for the same subject
+# accuracy (+0.003 [-0.022,+0.025]). The drawn size was tried the same way and
+# bought nothing (-0.003 [-0.030,+0.025]), so it is not said
+# (docs/measured/captioners.md § 14ew, probes/caption_facts.py). `run`
+# composites the llama-swap path onto black now (prepare's `bg`), which is
+# what makes "it may show as black" true rather than likely.
+CLEAR = 0.3
+TRANSPARENT = ("Its background is transparent (it may show as black), so do "
+               "not describe a background colour.")
+
+
+# PROMPT opens by telling every row it is pixel art, and qwen3-vl believes it:
+# on 385 hand-labelled non-pixel images 80.5% of captions called them pixel
+# art ("Pixel art sign reading GAME OVER" over a 3D render). Opening with the
+# kind head's answer instead is 24.9%, -0.556 [-0.605,-0.504]; where the head
+# is wrong about real pixel art, 24.2% of those captions name another medium.
+# It only fires where the head's kind is not pixel art, which on live rows is
+# only below P(pixel art) 0.5, and the uniform cards there are 8 of 9 not
+# pixel art (lb 0.57) against a 0.30 break-even. Telling it *not* to name the
+# medium freed the opening (medium words 0.548 -> 0.314) and bought no subject:
+# -0.014 [-0.044,+0.017] (docs/measured/captioners.md § 14ex,
+# probes/caption_medium.py).
+MEDIUM = {
+    "3d render": "A 3D render, shown enlarged",
+    "line art or sketch": "Line art or a sketch, shown enlarged",
+    "digital painting": "A digital painting, shown enlarged",
+    "vector or flat illustration": "A flat vector illustration, shown enlarged",
+    "photograph": "A photograph, shown enlarged",
+    "screenshot": "A screenshot of a game or program, shown enlarged",
+    "user interface or text": "A user interface or text, shown enlarged",
+}
+
+
+def prompt_for(row):
+    """The instruction for one row: what is already measured, then the ask."""
+    lay = layout(row["grid"])
+    bg = f"{TRANSPARENT} " if (row["alpha_ratio"] or 0) > CLEAR else ""
+    opening, ask = PROMPT.split(". ", 1)
+    opening = MEDIUM.get(row.get("kind"), opening)
+    if lay:
+        return f"{lay[1]} {bg}{opening}. {FRAMES[lay[0]]}"
+    return f"{bg}{opening}. {ask}"
 LLM_MAX_PX = 768      # vision tokens scale with the image; see llamaswap()
-# llama-swap's concurrencyLimit on qwen3-vl is the ceiling; the surplus 429s.
-PARALLEL = int(os.environ.get("PAD_LLM_PARALLEL", 6))
 COMMIT_EVERY = 10.0     # seconds of captioning a crash may cost
 MIN_PX = 384          # VLM vision encoders see mush below this
 MAX_PX = 2048         # ...and nothing above this survives the 384px resize
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+DEVICE = util.device(fallback=False)
 _loaded = {}
 
 
-def prepare(path):
+def prepare(path, bg=False):
     """Nearest-neighbour upscale, so a 24x24 sprite stays crisp squares.
+    `path` may be an image already in memory (`objects.compose`'s).
+
+    `bg` composites onto black (`features.on_black`) rather than dropping
+    alpha. Off by default because `embed` reads this and its stored vectors
+    were written from `convert("RGB")` (§ 14eo); a caption is not a stored
+    vector, so the llama-swap path takes it - 17.8% of captioned scene rows
+    have transparency, and `convert("RGB")` shows the model the junk under
+    alpha=0 that 5.5% of files carry, and every glow at full strength.
 
     None for a file that will not decode: like the embed stage, one bad file
     must lose only itself, not the chunk and every stage below this one.
     """
     try:
-        im = Image.open(path)
+        im = path.copy() if isinstance(path, Image.Image) else Image.open(path)
         # Ceiling first, before convert() ever allocates: every caller reads
         # COALESCE(clean_path, path), so a file the clean stage could not
         # restore arrives here as the scraped original - and those go up to
@@ -69,22 +162,28 @@ def prepare(path):
         # in-between colours), and thumbnail() rather than resize() because it
         # drafts an oversize JPEG down during the decode itself.
         im.thumbnail((MAX_PX, MAX_PX), Image.NEAREST)
-        im = im.convert("RGB")
+        im = features.on_black(im) if bg else im.convert("RGB")
     except Exception:
         return None
     k = max(1, -(-MIN_PX // max(im.size)))  # ceil
     return im.resize((im.width * k, im.height * k), Image.NEAREST) if k > 1 else im
 
 
-def _chunks(it, n):
-    chunk = []
-    for x in it:
-        chunk.append(x)
-        if len(chunk) == n:
-            yield chunk
-            chunk = []
-    if chunk:
-        yield chunk
+def cap(im):
+    """`im` at most LLM_MAX_PX on its long side, for the VLMs.
+
+    BICUBIC, not prepare()'s NEAREST: this is the model's last approach to its
+    own input, and qwen3-vl's own resize is bicubic (llama.cpp-head's clip.cpp,
+    PROJECTOR_TYPE_QWEN3VL). NEAREST at 768/1000 drops every fourth row and
+    column and leaves the rest uneven, and 11.5% of captioned scene rows are
+    over 768 after `clean` (1,000-row sample, 2026-10-22) - the rule § 14eo
+    set for SigLIP, applied to the other encoder.
+    """
+    if max(im.size) <= LLM_MAX_PX:
+        return im
+    im = im.copy()
+    im.thumbnail((LLM_MAX_PX, LLM_MAX_PX), Image.BICUBIC)
+    return im
 
 
 def _load(name, loader):
@@ -95,57 +194,23 @@ def _load(name, loader):
     return _loaded[name]
 
 
-# --- ollama backend: no python model code, unloads itself -------------------
-
-def _post(host, path, obj):
-    req = urllib.request.Request(f"{host}{path}", json.dumps(obj).encode(),
-                                 {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=300) as r:
-        return json.loads(r.read())
-
-
-def ollama(images, model="qwen3-vl:8b", prompt=PROMPT, host="http://localhost:11434"):
-    """ollama keeps the model resident for five minutes after the last request,
-    and 6.7GB of a 12GB card is enough to OOM whichever torch backend runs
-    next. Hand the card back when the batch is done."""
-    try:
-        yield from _ollama(images, model, prompt, host)
-    finally:
-        with contextlib.suppress(Exception):
-            _post(host, "/api/generate", {"model": model, "keep_alive": 0})
-
-
-def _ollama(images, model, prompt, host):
-    for im in images:
-        buf = io.BytesIO()
-        im.save(buf, format="PNG")
-        body = json.dumps({
-            "model": model, "prompt": prompt, "stream": False,
-            "images": [base64.b64encode(buf.getvalue()).decode()],
-        }).encode()
-        req = urllib.request.Request(f"{host}/api/generate", body,
-                                     {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=300) as r:
-            yield json.loads(r.read())["response"].strip()
-
-
-def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
-              host="http://127.0.0.1:8090/v1", max_new=160, workers=None):
+def llamaswap(images, model="qwen3-vl", prompt=PROMPT, host=LLM, max_new=160, workers=None,
+              soft=False):
     """The llama.cpp GGUF endpoint attrs already talks to, used as a captioner.
 
-    Same weights as the ollama backend above and 25x its rate: 0.4s an image
-    against ~10s, because llama-swap keeps the model resident with the vision
-    tower on the GPU. The 2026-09-01 bench that rejected qwen3-vl:8b measured
+    Same weights as the ollama backend it replaced and 25x its rate: 0.4s an
+    image against ~10s, because llama-swap keeps the model resident with the
+    vision tower on the GPU. The 2026-09-01 bench that rejected qwen3-vl:8b measured
     the ollama path at Q4_K_M and is not evidence about this one.
-    `enable_thinking` off, or Qwen spends the whole budget thinking and returns
-    an empty string with no error - which looks exactly like a working run.
+    `ask` turns thinking off, or Qwen spends the whole budget thinking and
+    returns an empty string with no error - which looks exactly like a working run.
 
     Six requests in flight, not one: measured on 32 pxart images, 46.3 img/min
     at 1, 70.3 at 2, 105.6 at 4 - 2.3x, and it turns the pxart slice from ~1.9h
     into ~50m and reddit:PixelArt from ~108h into ~40h. The ceiling is
     llama-swap's `concurrencyLimit` on this model, which 429s the surplus in
     5ms rather than queueing it, so this constant and that number move together
-    and neither may lead. It is the same constant as `attrs.PARALLEL` now, and
+    and neither may lead. It *is* `attrs.PARALLEL`, and
     for a reason: both stages talk to one resident model, which is what stops
     the pipeline swapping the card's contents every time it alternates lanes.
 
@@ -162,6 +227,9 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
     more saturating than four was.
     """
     def one(im):
+        # run() hangs each row's own prompt on its image (prompt_for); a
+        # probe's images carry none and keep the prompt they were given
+        p = im.info.get("prompt", prompt)
         # 768, not prepare()'s 2048: this model's vision tokens scale with the
         # image, and on the 80 labelled reddit:PixelArt rows (a third of them
         # wider than 768) capping here is 87.3 -> 132.1 img/min for the same
@@ -169,23 +237,21 @@ def llamaswap(images, model="qwen3-vl", prompt=PROMPT,
         # it (0.389), so this is the knee, not the floor. Capped here rather
         # than in prepare() because MAX_PX feeds every backend, and florence2's
         # 694k captions were written at the old size.
-        if max(im.size) > LLM_MAX_PX:
-            im = im.copy()
-            im.thumbnail((LLM_MAX_PX, LLM_MAX_PX), Image.NEAREST)
+        im = cap(im)
         buf = io.BytesIO()
         im.save(buf, format="PNG")
-        body = json.dumps({
-            "model": model, "max_tokens": max_new, "temperature": 0,
-            "chat_template_kwargs": {"enable_thinking": False},
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,"
-                 + base64.b64encode(buf.getvalue()).decode()}}]}],
-        }).encode()
-        req = urllib.request.Request(f"{host}/chat/completions", body,
-                                     {"Content-Type": "application/json"})
-        resp = urlopen_retry(req)
-        return json.loads(resp)["choices"][0]["message"]["content"].strip()
+        url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        try:
+            return ask([{"type": "text", "text": p},
+                        {"type": "image_url", "image_url": {"url": url}}],
+                       model, host, schema=None, max_tokens=max_new).strip()
+        except Exception:                            # noqa: BLE001 - `run` counts them
+            # only for the stage (`run`): tmap re-raises in the consumer and
+            # would abandon the chunk for one bad row. A probe keeps the raise,
+            # because an outage that reads as empty captions is a working run.
+            if not soft:
+                raise
+            return None
 
     # `workers` is not a tuning knob: it is the server's slot count, and a
     # client that leads it gets 429s in 5ms. It is an argument only because a
@@ -345,7 +411,7 @@ def tagger(images, repo="SmilingWolf/wd-eva02-large-tagger-v3", batch=32,
         # every pipeline chunk, forever. Pad it up and drop the extras below.
         return x, len(chunk)
 
-    for x, n in tmap(prep, _chunks(images, batch), workers=3):
+    for x, n in tmap(prep, map(list, itertools.batched(images, batch)), workers=3):
         if len(x) < batch:
             x = torch.cat([x, x[-1:].expand(batch - len(x), -1, -1, -1)])
         with torch.inference_mode():
@@ -420,6 +486,37 @@ def eagle(images, prompt=PROMPT):
     yield from _hf_chat(repo, images, prompt, attn="sdpa")
 
 
+def minicpm(images, prompt=PROMPT, repo="openbmb/MiniCPM-V-4.7-1B", mode="16x"):
+    """MiniCPM-V 4.7: SigLIP2 tower + Qwen3.5 decoder, transformers >= 5.18.
+
+    Its own function rather than _hf_chat because `downsample_mode` has to
+    reach both the template (placeholder count) and generate (the encoder),
+    and because it reads each row's prompt_for() the way llamaswap does -
+    _hf_chat sends every row the bare PROMPT, so a GIF montage would be asked
+    as a still and the comparison with qwen3-vl would not be like for like.
+    Runs in `.venv-mcpv` (the main venv's transformers is 5.17).
+    """
+    from transformers import AutoModelForImageTextToText, AutoProcessor
+    model, proc = _load(repo, lambda: (
+        AutoModelForImageTextToText.from_pretrained(
+            repo, dtype=torch.bfloat16, device_map=DEVICE).eval(),
+        AutoProcessor.from_pretrained(repo)))
+    for im in images:
+        p = im.info.get("prompt", prompt)
+        # the same 768 ceiling llamaswap applies, so both models see one image
+        im = cap(im)
+        msgs = [{"role": "user", "content": [{"type": "image", "image": im},
+                                             {"type": "text", "text": p}]}]
+        b = proc.apply_chat_template(msgs, tokenize=True, add_generation_prompt=True,
+                                     return_dict=True, return_tensors="pt",
+                                     downsample_mode=mode, enable_thinking=False
+                                     ).to(model.device)
+        with torch.inference_mode():
+            out = model.generate(**b, downsample_mode=mode, max_new_tokens=160,
+                                 do_sample=False)
+        yield proc.decode(out[0, b["input_ids"].shape[1]:], skip_special_tokens=True).strip()
+
+
 def internvl(images, prompt=PROMPT):
     yield from _hf_chat("OpenGVLab/InternVL3_5-8B-HF", images, prompt)
 
@@ -431,7 +528,10 @@ def joycaption(images, prompt=PROMPT):
                         images, prompt)
 
 
-def florence(images, task="<MORE_DETAILED_CAPTION>", batch=16):
+FLORENCE_MB = ((16, 9000), (8, 5200), (4, 0))
+
+
+def florence(images, task="<MORE_DETAILED_CAPTION>", batch=None):
     """Fast and small — the only backend cheap enough for the whole corpus."""
     from transformers import AutoProcessor, Florence2ForConditionalGeneration
 
@@ -450,7 +550,14 @@ def florence(images, task="<MORE_DETAILED_CAPTION>", batch=16):
         return chunk, proc(text=[task] * len(chunk), images=chunk,
                            return_tensors="pt", padding=True)
 
-    for chunk, b in tmap(prep, _chunks(images, batch), workers=2):
+    # The batch is what the card has room for, read once per call: 16 peaks at
+    # 8.8 GB reserved for 11.4 img/s, 8 at 5.1 GB for 10.0 and 4 at 3.2 GB for
+    # 7.4 (640 rows each, card 93/93/85%) - so beside a stranger's 6 GB this
+    # stage runs at two thirds of its rate where it used to wait at none of it
+    # (§ 14hp). pipeline.VRAM_MB carried the smallest of the three while florence2
+    # was a stage.
+    batch = batch or next(b for b, mb in FLORENCE_MB if util.vram_mb() >= mb)
+    for chunk, b in tmap(prep, map(list, itertools.batched(images, batch)), workers=2):
         b = b.to(DEVICE, torch.float16)
         with torch.inference_mode():
             # greedy, not beams: 3x the speed and the captions are
@@ -472,17 +579,19 @@ def florence(images, task="<MORE_DETAILED_CAPTION>", batch=16):
 
 
 BACKENDS = {
-    "qwen3-vl:8b": ollama,
     "qwen3-vl": llamaswap,
-    "qwen3.5-hybrid": lambda ims, **kw: ollama(ims, model="qwen3.5-hybrid:latest", **kw),
     "wd-tagger": tagger,
     "florence2": florence,
     "internvl3.5-8b": internvl,
     "joycaption": joycaption,
     "eagle2.5-8b": eagle,
+    "minicpm-v4.7-1b": minicpm,
+    "minicpm-v4.7-1b-4x": lambda ims, **kw: minicpm(ims, mode="4x", **kw),
     # slot 4/5 challengers, each served on CHALLENGER by name
     "qwen3.8-27b": lambda ims, **kw: gguf(ims, "qwen3.8-27b", **kw),
     "spark-x2.5-4b": lambda ims, **kw: gguf(ims, "spark-x2.5-4b", **kw),
+    "minicpm-v4.7-35b": lambda ims, **kw: gguf(ims, "minicpm-v4.7-35b", **kw),
+    "minicpm-v4.7-1b-q8": lambda ims, **kw: gguf(ims, "minicpm-v4.7-1b-q8", **kw),
 }
 
 
@@ -530,18 +639,26 @@ def run(db, backend, limit=None, where="true", order="i.id",
         pend = (" AND NOT EXISTS (SELECT 1 FROM captions c"
                 " WHERE c.image_id = i.id AND c.model = ? AND c.created_at >= ?)")
         args = (backend, _at(redo))
-    rows = db.execute(
-        f"SELECT id, COALESCE(clean_path, path) path FROM images i WHERE ({where})"
-        + pend + f" ORDER BY {dupes.last()}, {order}"
-        + (f" LIMIT {int(limit)}" if limit else ""), args
-    ).fetchall()
+    # the halves repeat `pend`'s placeholders, so its args go in twice
+    rows = db.execute(dupes.first(
+        "SELECT id, COALESCE(clean_path, path) path, alpha_ratio, (SELECT s.meta->'grid'"
+        " FROM image_side s WHERE s.image_id = i.id) grid, (SELECT f.value FROM"
+        " image_facts f WHERE f.image_id = i.id AND f.attr = 'medium:kind'"
+        " AND f.source = 'probe:siglip2') kind FROM images i",
+        f"({where})" + pend, limit, order=order),
+        args * 2 if limit else args).fetchall()
+    # ...and end the transaction that select opened: the writes below are on a
+    # connection of their own, so nothing else would until the pass is over
+    db.commit()
     if not rows:
         return          # nothing pending: don't pay for loading the model to
                         # find that out. `pad bench` re-runs every captioner
                         # over a set they have all already seen, and Florence-2
                         # loading into a card a running caption job already
                         # fills is an OOM, not a no-op.
-    fn = BACKENDS[backend]
+    fn, prep = BACKENDS[backend], prepare
+    if fn is llamaswap:
+        fn, prep = functools.partial(llamaswap, soft=True), functools.partial(prepare, bg=True)
     # prepare() is a decode plus a nearest-neighbour upscale per image, and it
     # ran on the thread that was about to sit in model.generate(). Read ahead.
     # The rows ride alongside in a queue rather than a zip(), because the
@@ -549,43 +666,73 @@ def run(db, backend, limit=None, where="true", order="i.id",
     inflight = collections.deque()
 
     def stream():
-        for r, im in zip(rows, tmap(prepare, (r["path"] for r in rows), workers=4)):
+        # 64 decoded ahead, not 8: the tagger pulls a batch of 32 on the thread
+        # that is about to run the forward, and with 8 ready it waited there
+        # for the other 24 - 55.1 img/s and the card at 89% against 59.6 and
+        # 98% (probes/wd_split.py, § 14hq). At MAX_PX that is 0.8 GB at worst.
+        for r, im in zip(rows, tmap(prep, (r["path"] for r in rows), workers=4, ahead=16)):
             if im is None:
                 # the store may be locked by another stage for minutes; a row
                 # that fails to be retired just stays pending for the next run
                 ingest.unusable(db, r["id"], "cannot decode")
                 continue
             inflight.append(r)
+            im.info["prompt"] = prompt_for(r)
             yield im
 
     buf = []
     last = time.time()
+    # The write goes to a thread with its own connection. It is server time -
+    # an upsert and a non-HOT update of `images` per row, 2.2ms each - and on
+    # this thread it was 9.0s of an 86.1s wd-tagger run with the card waiting
+    # (§ 14hq). One worker, so batches land in order, and the next flush waits
+    # for the last: a crash still costs at most two COMMIT_EVERY of work.
+    # ponytail: connect() is the default store; pass the url if a caller ever
+    # captions another one.
+    wdb, sent = connect(), None
 
     def flush():
-        nonlocal last
-        commit_retry(db, lambda: _write(db, backend, buf))
+        nonlocal last, sent
+        if sent:
+            sent.result()
+        batch = buf[:]
         buf.clear()
+        sent = writer.submit(commit_retry, wdb, lambda: _write(wdb, backend, batch))
         last = time.time()
 
-    for text in fn(stream()):
-        row = inflight.popleft()
-        buf.append((row["id"], text))
-        # bounded in seconds, not rows: a fixed 20 rows is 100s of joycaption
-        # and 0.36s of wd-tagger, and at the tagger's rate the write ran 2.5x a
-        # second on the thread the GPU waits on - 52.5 -> 55.0
-        # img/s once it stopped (docs/measured/throughput.md § 14h). A crash costs the
-        # same COMMIT_EVERY seconds of work whatever the backend.
-        if time.time() - last >= COMMIT_EVERY:
+    with contextlib.closing(wdb), ThreadPoolExecutor(1) as writer:
+        fails = 0
+        for text in fn(stream()):
+            row = inflight.popleft()
+            if not text:
+                # a failed or empty answer is left pending, as `attrs` leaves
+                # its own; eight in a row is the endpoint, not the rows
+                # (pipeline._drain has the nine hours that rule cost)
+                fails += 1
+                if fails >= 8:
+                    raise RuntimeError(f"{backend}: {fails} rows failed in a row")
+                continue
+            fails = 0
+            buf.append((row["id"], text))
+            # bounded in seconds, not rows: a fixed 20 rows is 100s of
+            # joycaption and 0.36s of wd-tagger, and at the tagger's rate the
+            # write ran 2.5x a second on the thread the GPU waits on - 52.5 ->
+            # 55.0 img/s once it stopped (docs/measured/throughput.md § 14h).
+            # A crash costs the same COMMIT_EVERY seconds whatever the backend.
+            if time.time() - last >= COMMIT_EVERY:
+                flush()
+            yield row["path"], text
+        if buf:
             flush()
-        yield row["path"], text
-    if buf:
-        flush()
+        # raise here what the writer raised, before the caller counts the rows
+        if sent:
+            sent.result()
 
 
 # Which core stamp a backend writes. A captioner with no column here is a
 # deliberate pass (`pad caption joycaption --limit n`), not a stage, and a row
 # it captions does not stop pending for one that is.
-STAMP = {"florence2": "cap_florence2_at", "wd-tagger": "cap_wd_at"}
+STAMP = {"florence2": "cap_florence2_at", "wd-tagger": "cap_wd_at", "qwen3-vl": "cap_qwen_at"}
 
 
 def _at(epoch):
@@ -595,15 +742,13 @@ def _at(epoch):
 
 def _write(db, backend, buf):
     """One batch of captions, with the stamps they imply."""
-    now = _at(time.time())
-    db.executemany(
-        "INSERT INTO captions (image_id, model, text, created_at)"
-        " VALUES (?,?,?,?) ON CONFLICT (image_id, model) DO UPDATE"
-        " SET text = EXCLUDED.text, created_at = EXCLUDED.created_at",
-        [(i, backend, t, now) for i, t in buf])
+    now = utcnow()
+    db.executemany(pg.CAPTION, [(i, backend, t, now) for i, t in buf])
     # the stage stamp, and `aligned_at` off: a new caption is a new source for
     # `align` to score (see align.UNSCORED). Both in this transaction.
     if col := STAMP.get(backend):
         db.executemany(f"UPDATE images SET {col} = ?, aligned_at = NULL"
                        f" WHERE id = ?", [(now, i) for i, _ in buf])
+    if backend == "wd-tagger":
+        ingest.sync_tags(db, [i for i, _ in buf])
     return len(buf)

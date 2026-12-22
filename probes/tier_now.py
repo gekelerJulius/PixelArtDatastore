@@ -6,7 +6,7 @@ tier was never measured - so the share that decides how much of `attrs`'
 remaining days entry 8 can cut is unknown until it is asked again. Broken out
 by source, because that is the half that changed.
 """
-import collections, sys
+import collections
 from pad import db as padb, attrs, bench, variants
 
 d = padb.connect()

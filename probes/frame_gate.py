@@ -106,8 +106,10 @@ def main():
 
     d = padb.connect()
     pairs = [tuple(r) for r in d.execute(
-        "SELECT a, b, kind FROM pair_verdicts WHERE kind IN ('frame', 'different')"
-        " ORDER BY a, b")]
+        "SELECT coalesce(ia.clean_path, ia.path), coalesce(ib.clean_path, ib.path), v.kind"
+        "  FROM pair_verdicts v JOIN images ia ON ia.id = v.a_id"
+        "  JOIN images ib ON ib.id = v.b_id"
+        " WHERE v.kind IN ('frame', 'different') ORDER BY v.a_id, v.b_id")]
     got = list(tmap(ask, pairs, workers=caption.PARALLEL))
     json.dump([{"a": p[0], "b": p[1], "kind": k, "said": s, "raw": r, "p_same": ps}
                for p, (k, s, r, ps) in zip(pairs, got)], open(OUT, "w"), indent=1)

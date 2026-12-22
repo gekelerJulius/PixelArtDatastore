@@ -40,7 +40,6 @@ def test_query_text_chunks_and_keeps_order(monkeypatch):
 
 def _store_with(images):
     """An in-memory store holding `images` = [(id, path)], no vectors."""
-    from pad.db import connect
     d = scratch()
     for i, p in images:
         d.execute(

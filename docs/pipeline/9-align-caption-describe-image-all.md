@@ -13,8 +13,9 @@ the moment it first ran and never came back. `wd-tagger` was added after it and
 went unscored on 5,962 images, and `artist` — written by `attrs.focus`, three
 stages *later* — had 15 rows in the whole table against 21,175 images that have
 `artist_text`. The one source `attrs` trusts above every model was structurally
-the one source this stage could never see. `align.UNSCORED` is now the test,
-and the pipeline's own pending query is built from it, so the two cannot drift.
+the one source this stage could never see. Pending is now the stamp `aligned_at IS NULL` (`align.UNSCORED`), and every
+writer of a source (`caption.run`, `attrs.focus`, `neighbors.run`, a re-clean)
+clears it in the same statement.
 
 So each source's subject phrase is scored against the image itself:
 `cos(emb_image, siglip2_text_tower(phrase))`. One dot product against a vector

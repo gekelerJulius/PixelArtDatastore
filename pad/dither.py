@@ -22,12 +22,21 @@ on photographs, so that footprint is only reachable behind the notpix gate.
 import numpy as np
 from PIL import Image
 
-from .features import small
+from .features import on_black, small
 
 # |dRGB|_1 between the two alternating colours. A checkerboard of two *unrelated*
 # colours is a chequered floor tile, not dithering; the whole point of dithering
 # is that the eye is meant to average the pair into one tone.
 NEAR = 120
+# At this many colours or fewer NEAR is dropped and the count moves to 3x3
+# checker patches. In a 1-bit image black-against-white is the only checkerboard
+# there is, so NEAR scored all 14,236 dark+light two-tone images 0; but without
+# NEAR a 2x2 window also fires on every 1px diagonal outline, which a 3x3 patch
+# (four overlapping alternating windows) never does. On the owner's 94-card
+# low-colour deck: weighted AUC 0.990 against 0.456 for NEAR there, and on the
+# 694-card deck, where 19 images are this small, -0.000 [-0.001, +0.000]
+# (TODO entry 107). Applying 3x3 above this cost that deck -0.010.
+FEW = 4
 # a failed decode, so the row leaves the pending set rather than starving every
 # stage below it (CLAUDE.md: a row that fails permanently has to be healed or
 # retired). Negative, not 0.0, because 0.0 is a real answer - stipple scores it.
@@ -38,16 +47,22 @@ MAX_SIDE = 1200
 
 
 def of(a):
-    """Fraction of 2x2 windows that are a near-colour checkerboard, over an
+    """Fraction of 2x2 windows that are a near-colour checkerboard (of 3x3
+    checker patches, any colours, at FEW colours or fewer), over an
     int16 RGB array (`features.small`). The array form is what lets one decode
     answer this and `aa` together - see pad/pixels.py."""
     if min(a.shape[:2]) < 2:
         return 0.0
     tl, tr, bl, br = a[:-1, :-1], a[:-1, 1:], a[1:, :-1], a[1:, 1:]
-    return float(((tl == br).all(-1) & (tr == bl).all(-1) & (tl != tr).any(-1)
-                  & (np.abs(tl - tr).sum(-1) <= NEAR)).mean())
+    m = (tl == br).all(-1) & (tr == bl).all(-1) & (tl != tr).any(-1)
+    # getcolors gives up past FEW, so a full-colour image pays almost nothing
+    if Image.fromarray(a.astype(np.uint8)).getcolors(FEW) is None:
+        return float((m & (np.abs(tl - tr).sum(-1) <= NEAR)).mean())
+    if min(m.shape) < 2:
+        return 0.0
+    return float((m[:-1, :-1] & m[1:, :-1] & m[:-1, 1:] & m[1:, 1:]).mean())
 
 
 def score(path):
     """`of` over one file, for a probe or a test with no stage around it."""
-    return of(small(Image.open(path).convert("RGB"), MAX_SIDE))
+    return of(small(on_black(Image.open(path)), MAX_SIDE))

@@ -1,9 +1,9 @@
 """Deterministic duplicate detection: exact bytes, then perceptual-hash distance."""
-import datetime
-import itertools
-import os
 
 import numpy as np
+
+from . import util
+from .db import utcnow
 
 # The SigLIP2 cosine a pair has to clear to count as a duplicate. Calibrated
 # against sha256, which is a duplicate by definition: 99.4% of those pairs sit
@@ -19,6 +19,28 @@ VETO = 0.99
 # number stops holding, and 0.001 either side of 0.99 is where every argument
 # about this threshold has been.
 CUTS = (0.95, 0.97, 0.98, 0.985, 0.99, 0.995, 0.999)
+
+# The cut `last()` holds a suspect at, as SQL: a person's from /pairs when one
+# is set, else VETO. A subquery and not a value spliced in, because
+# `pipeline.GATE` is built once at import and a cut moved in the app has to
+# reach the running lanes without a restart. Uncorrelated, so Postgres runs it
+# once per statement as an InitPlan, not once per edge.
+CUT = f"coalesce((SELECT value FROM settings WHERE key = 'dupe_cut'), {VETO})"
+
+
+def cut(db):
+    """The cut in force."""
+    return db.execute(f"SELECT {CUT}").fetchone()[0]
+
+
+def set_cut(db, value):
+    """A person's cut from /pairs. Moves no row: an edge under it stops being
+    a suspect by SQL alone, and setting it back makes it one again."""
+    assert value in CUTS, value
+    db.execute("INSERT INTO settings (key, value, at) VALUES ('dupe_cut', ?, ?)"
+               " ON CONFLICT (key) DO UPDATE SET value = excluded.value, at = excluded.at",
+               (float(value), utcnow()))
+    db.commit()
 
 
 KINDS = ("copy", "recolour", "frame", "different")
@@ -51,18 +73,17 @@ def judge(db, a, b, kind, auto=None):
     answer so the classifier can be scored against it later without having to
     re-run it on a corpus that has moved.
     """
+    from . import answers
     assert kind in KINDS, kind
     a, b = sorted((int(a), int(b)))
-    db.execute("INSERT INTO pair_verdicts (a_id, b_id, kind, auto, at)"
-               " VALUES (?,?,?,?,?) ON CONFLICT (a_id, b_id) DO UPDATE"
-               " SET kind=EXCLUDED.kind, auto=EXCLUDED.auto, at=EXCLUDED.at",
-               (a, b, kind, auto, _now()))
+    # through the answer log (entry 100): `kind` is what the pair's answers
+    # resolve to, and a second look is a re-ask rather than an overwrite
+    answers.record(db, "pair", a, kind, utcnow(), other=b)
+    db.execute("UPDATE pair_verdicts SET auto = ? WHERE a_id = ? AND b_id = ?", (auto, a, b))
     db.commit()
     return a, b
 
 
-def _now():
-    return datetime.datetime.now(datetime.UTC)
 
 
 def judged(db, pairs=None):
@@ -81,20 +102,16 @@ def judged(db, pairs=None):
 def low(k, n, conf=0.95):
     """The lower end of the exact binomial interval on k/n, or None for n=0.
 
-    The house instrument for a proportion (`facets.py`, `probes/`), here
-    because a precision quoted without one is the same non-result CLAUDE.md
-    bans elsewhere: this file's own `copy` row has read 1.000 since the
+    This file's own `copy` row has read 1.000 since the
     thirty-second judgement and its bound has not cleared BAR yet.
     """
-    from scipy.stats import binomtest
-    return binomtest(k, n).proportion_ci(confidence_level=conf).low if n else None
+    return util.ci(k, n, conf)[0]
 
 
 def high(k, n, conf=0.95):
     """The upper end of the same interval, or None for n=0. A recall budget is
     spent against the worst case, so `medium.gate_loss` needs this end."""
-    from scipy.stats import binomtest
-    return binomtest(k, n).proportion_ci(confidence_level=conf).high if n else None
+    return util.ci(k, n, conf)[1]
 
 
 def need(k, n, bar=BAR, cap=500):
@@ -223,6 +240,12 @@ def near(db, column="phash", threshold=8, k=32, block=20000):
 
     index = faiss.IndexBinaryFlat(64)
     index.add(codes)
+    # Four threads, not faiss's default of every core: the search is 4,096
+    # queries against 9M codes, it took all 20 cores for 9.9s of a 40.9s call
+    # (6.2 cores averaged over a backlog), and `clean`'s pool was what gave way
+    # to it (§ 14hp). Upstream feeds this stage ~50 rows/s; four threads are
+    # still above that.
+    faiss.omp_set_num_threads(4)
     for i in range(0, len(codes), block):
         dist, nbr = index.search(codes[i:i + block], k + 1)   # +1: it finds itself
         r, j = np.nonzero(dist <= threshold)
@@ -286,7 +309,7 @@ def record(db, pairs, method):
             score.setdefault(b, s)
             yield a, b
 
-    now = _now()
+    now = utcnow()
     rows = [(keep, m, method, score[m], now)
             for keep, members in components(tap(pairs)).items()
             for m in members if m != keep]
@@ -322,7 +345,7 @@ def record_pairs(db, pairs, method, batch=50_000):
     # leaving them would mix the groups of an earlier run in with the pairs
     db.execute("DELETE FROM dupe_edges WHERE origin=?", (method,))
     db.commit()
-    now, buf = _now(), []
+    now, buf = utcnow(), []
     for a, b, sc in pairs:
         buf.append((a, b, method, sc, now))
         if len(buf) >= batch:
@@ -397,7 +420,7 @@ def _cos(v, ia, ib):
     """(cosines of the index pairs, v) - `v` back because the fallback moves it.
 
     The third place this file runs out of card, after vectors() and
-    chunk_sim(), and it is the same fallback for the same reason: the offline
+    topk_sim(), and it is the same fallback for the same reason: the offline
     suite died here with `CUDA error: out of memory` whenever a caption job
     held the 12GB, which is the one time the dev loop has to work.
     """
@@ -428,7 +451,8 @@ def last(id_="i.id"):
     WHERE the same clause would leave those rows pending forever, which is the
     starvation rule.
 
-    Suspected is an edge that today's cosine has not cleared and that no person
+    Suspected is an edge that today's cosine has not cleared (`CUT`, which a
+    person sets in /pairs) and that no person
     has since called a frame or a different drawing. The cosine defers to
     itself only once it exists: an edge from the 2026-08-31 pass was decided on
     pixels the old cleaner had blanked (§ 14bz), so `rescore` is what lets one
@@ -445,11 +469,38 @@ def last(id_="i.id"):
     # the old edge keyed the suspect's path. Ordering on `b_id` would work the
     # *keepers* last, which is entry 16 backwards.
     return (f"EXISTS (SELECT 1 FROM dupe_edges e WHERE e.a_id = {id_}"
-            f" AND (e.cos IS NULL OR e.cos >= {VETO})"
+            f" AND (e.cos IS NULL OR e.cos >= {CUT})"
             " AND NOT EXISTS (SELECT 1 FROM pair_verdicts v"
             "      WHERE v.a_id = least(e.a_id, e.b_id)"
             "        AND v.b_id = greatest(e.a_id, e.b_id)"
             "        AND v.kind IN ('frame', 'different')))")
+
+
+def first(select, where, limit=None, order="i.id", group="", id_="i.id"):
+    """`{select} WHERE {where}{group} ORDER BY last(), {order} LIMIT n`, as a
+    statement that does not read every pending row to answer it.
+
+    The plain form made Postgres hash all ~2M suspect edges and sort the whole
+    pending set to return 2048 rows: 1.2-3.1s a select on an idle store and
+    8.5s under the pipeline, once per chunk per stage (2026-09-23). As two
+    LIMITed halves - originals, then suspects - `UNION ALL` runs the second
+    only when the first comes up short, and `(SELECT ...)` around `last()` is
+    what keeps the planner from hoisting it back into that hash: a scalar
+    subquery is a per-row index probe. sign 2,855ms -> 92, clean 1,978 -> 34,
+    split 3,122 -> 97, arrival 1,172 -> 11, suspects 1,182 -> 6.
+
+    `group` is a GROUP BY/HAVING tail, placed after the WHERE the probe joins.
+    """
+    tail = f", {order}" if order else ""
+    if not limit:
+        return f"{select} WHERE ({where}){group} ORDER BY {last(id_)}{tail}"
+    o = f" ORDER BY {order}" if order else ""
+
+    def half(neg):
+        return (f"({select} WHERE ({where}) AND {'NOT ' if neg else ''}"
+                f"(SELECT {last(id_)}){group}{o} LIMIT {int(limit)})")
+    return (f"SELECT * FROM ({half(True)} UNION ALL {half(False)}) _first"
+            f" LIMIT {int(limit)}")
 
 
 def rescore(db, table="emb_image", batch=200_000, progress=None):
@@ -507,7 +558,7 @@ def propose(db, cos=VETO):
         " WHERE d.origin <> 'veto' AND d.cos >= ? AND ia.state = 'live'"
         " AND ib.state = 'live' GROUP BY d.a_id, d.b_id, ia.pix_sha, ib.pix_sha,"
         " ia.shape_sha, ib.shape_sha"
-        " ON CONFLICT (a_id, b_id, origin) DO NOTHING", (_now(), cos))
+        " ON CONFLICT (a_id, b_id, origin) DO NOTHING", (utcnow(), cos))
     db.commit()
     return db.execute("SELECT count(*) FROM dupe_edges WHERE origin = 'veto'"
                       ).fetchone()[0]
@@ -582,17 +633,50 @@ def dedupe(db, apply=False, where="true", progress=None):
                     "INSERT INTO dupe_edges (a_id, b_id, origin, relation, at)"
                     " VALUES (?, ?, 'apply', 'copy', ?)"
                     " ON CONFLICT (a_id, b_id, origin) DO UPDATE"
-                    " SET relation = 'copy'", (id_, keeper, _now()))
+                    " SET relation = 'copy'", (id_, keeper, utcnow()))
                 ingest.retire(db, row, f"duplicate of {keeper}")
     return len(final)
 
 
 # a server-side cursor's name is unique per session, and two loads in one
 # process is normal (dupes then outliers).
-_CUR = itertools.count()
 
 
-def vectors(db, table="emb_image", device=None, where=None):
+# Binary COPY rather than a cursor over `halfvec` values: psycopg decodes each
+# one on its own, 3,003 rows/s, and `suspects._iso` loads the whole corpus on
+# every pipeline start - 24-30 minutes a restart with the vec lane, and so the
+# captioners' gate, waiting on it. A binary row here is fixed-width, so a
+# buffer of them is one `np.frombuffer`: 131,618 rows/s on the same 150k-row
+# sample, identical ids and values (2026-09-23). The layout is COPY's own
+# (per row: an int16 field count, then int32 length + value per field) and
+# pgvector's halfvec_send (int16 dim, int16 unused, dim big-endian halves).
+_ID = np.dtype([("nf", ">i2"), ("l1", ">i4"), ("id", ">i8")])
+
+
+def _row(dim):
+    return np.dtype([("nf", ">i2"), ("l1", ">i4"), ("id", ">i8"), ("l2", ">i4"),
+                     ("dim", ">i2"), ("un", ">i2"), ("v", ">f2", (dim,))])
+
+
+def _copy(db, sql, dtype):
+    """Yield the rows of `sql` as structured arrays of `dtype`, a buffer at a time."""
+    buf, head = bytearray(), 19     # the COPY BINARY signature, flags, extension
+    with db.pg.cursor().copy(f"COPY ({sql}) TO STDOUT (FORMAT BINARY)") as cp:
+        for data in cp:
+            buf += data
+            if head:
+                if len(buf) < head:
+                    continue
+                del buf[:head]
+                head = 0
+            k = len(buf) // dtype.itemsize * dtype.itemsize
+            if k:
+                yield np.frombuffer(bytes(buf[:k]), dtype)
+                del buf[:k]
+    assert bytes(buf) == b"\xff\xff", "COPY BINARY: rows were not fixed-width"
+
+
+def vectors(db, table="emb_image", device=None, where=None, live=True):
     """(ids, L2-normalised vectors on the best device) from a halfvec table.
 
     `where` is a SQL predicate over image_id, for a caller that wants a sample
@@ -622,34 +706,32 @@ def vectors(db, table="emb_image", device=None, where=None):
     # rows by construction; ids are immutable now and the vector stays put, so
     # a retired row left in the matrix would be its own nearest neighbour
     # forever. A semi-join against a 6.6M-row table, not an EXISTS per row.
+    # `live=False` is for a probe that reads what was retired (TODO entry 48);
+    # it then says which states it means in `where`.
     filt = " WHERE " + " AND ".join(
-        ["image_id IN (SELECT id FROM images WHERE state = 'live')"]
-        + ([where] if where else []))
-    order = {i: j for j, i in enumerate(
-        i for i, in db.execute(
-            f"SELECT image_id FROM {table}{filt} ORDER BY image_id"))}
-    n = len(order)
+        (["image_id IN (SELECT id FROM images WHERE state = 'live')"] if live else [])
+        + ([where] if where else []) or ["TRUE"])
+    ids = np.concatenate([np.empty(0, np.int64)] + [
+        a["id"].astype(np.int64) for a in _copy(
+            db, f"SELECT image_id FROM {table}{filt} ORDER BY image_id", _ID)])
+    n = len(ids)
     if not n:
-        return np.empty(0, np.int64), None
-    ids = np.fromiter(order, np.int64, n)
+        return ids, None
     dim = db.execute(f"SELECT vector_dims(v) FROM {table} LIMIT 1").fetchone()[0]
     # zeros, not empty: a row retired between the two scans leaves its slot
     # unwritten, and a zero vector is cosine 0 to everything - a non-neighbour -
     # where uninitialised memory is a wrong emb_iso for whoever it lands beside.
     v = np.zeros((n, dim), np.float16)
-    cur = db.cursor(f"vectors_{next(_CUR)}")
-    cur.itersize = 50_000
-    for i, e in cur.execute(f"SELECT image_id, v FROM {table}{filt}"):
-        j = order.get(i)
-        if j is not None:          # arrived after the id scan; this is a snapshot
-            v[j] = e.to_numpy()
+    for a in _copy(db, f"SELECT image_id, v FROM {table}{filt}", _row(dim)):
+        got = a["id"].astype(np.int64)
+        j = np.minimum(np.searchsorted(ids, got), n - 1)
+        hit = ids[j] == got        # arrived after the id scan; this is a snapshot
+        v[j[hit]] = a["v"][hit]
     v = torch.from_numpy(v)
-    # PAD_DEVICE, and a fallback, for the same reason embed.DEVICE exists: this
-    # runs while the pipeline holds the card, and a full 12GB is not a reason to
-    # abort a pass that CPU can finish. It was one - two tests in the offline
-    # suite died of `CUDA error: out of memory` whenever a caption job was up.
-    want = device or os.environ.get("PAD_DEVICE") or (
-        "cuda" if torch.cuda.is_available() else "cpu")
+    # this runs while the pipeline holds the card, and a full 12GB is not a
+    # reason to abort a pass that CPU can finish: util.device() falls back when
+    # there is no context to be had, and this when there is one but no room.
+    want = device or util.device()
     try:
         return ids, v.to(want, torch.float16)
     except (torch.AcceleratorError, RuntimeError) as e:
@@ -659,51 +741,61 @@ def vectors(db, table="emb_image", device=None, where=None):
         return ids, v.to("cpu", torch.float16)
 
 
-def sim_rows(n, budget=2 << 30):
-    """Query rows per chunk that keep one `rows x n` fp16 matrix inside `budget`.
+def topk_sim(v, rows, k, budget=1 << 30, q=None):
+    """(values, columns): each of `v[rows]`'s k highest cosines against all of
+    `v`, itself excluded (self is scored -2), as numpy. `q` instead of `rows`
+    is query vectors that are not rows of `v` - an arrival newer than a cached
+    corpus - so nothing is excluded.
 
-    A constant chunk makes the matrix scale with the corpus: 1024 was 1.4 GB at
-    the 690k rows it was written for and 6.1 GB at 2.99M, and `chunk_sim`'s
-    fallback then buys nothing because the CPU has no more room for it either.
-    """
-    return max(1, budget // (2 * max(n, 1)))
+    The corpus is streamed through the card in column blocks and a running
+    top-k is merged per block, so the card holds the queries, one block and
+    one `len(rows) x block` matrix sized from `budget` - never the corpus. The
+    `chunk_sim` this replaces needed all of `v` resident: at 6.1M x 1152 that is
+    14 GB of fp16 on a 12 GB card, so it fell back to a CPU fp16 matmul and
+    `suspects._iso` held the vec lane for 40+ minutes on one 4,096-row arrival
+    batch with nothing written (2026-09-23), starving `reject` behind it.
+    Exact, not a sample: a sampled corpus shifts every isolation score the
+    frozen suspects model was fit on.
 
-
-def chunk_sim(v, i, chunk, then=None):
-    """(v[i:i+chunk] @ v.T, v), on the CPU instead if the card is full.
-
-    `vectors()` guards the *copy* and this guards the *work*, which is where
-    the card actually runs out: 845k x 768 fp16 is 1.2GB and fits in what a
-    caption job leaves free, while one chunk x N similarity matrix is 3.4GB and
-    does not. Without this the offline suite died of `CUDA error: out of
-    memory` whenever a caption job was up - the same failure vectors() was
-    written for, one line further down - and a real `pad dupes` pass aborted
-    mid-corpus rather than finishing slower.
-
-    `then` is what to do with the matrix, run *inside* the guard and returned in
-    its place. Not a convenience: guarding the matmul alone left both callers
-    doing a `topk` over a 3.4GB fp16 matrix one line outside the try, which
-    allocates again and is where `test_ingest_and_dupes` died whenever the
-    pipeline held the card. Every use of `sim` on the card belongs in here.
-
-    `v` comes back because the fallback replaces it: moving it once is the
-    point, retrying every chunk against a full card is not.
+    `v` may live on either device; a CPU `v` costs one host-to-card copy of
+    the corpus per call, so callers pass thousands of rows at once. On a full
+    card the budget shrinks before the CPU is tried, and the CPU path is fp32
+    because torch's fp16 CPU matmul is the slow path that caused the stall.
     """
     import torch
 
+    dev = util.device()
+    # a row id no query can match, so `own` below is all False
+    rows = torch.as_tensor(np.asarray(rows if q is None else np.full(len(q), -1)),
+                           dtype=torch.long)
+    n, k = v.shape[0], min(k, v.shape[0])
     while True:
+        dt = torch.float16 if dev == "cuda" else torch.float32
         try:
-            # `i` may be an index array instead of a start offset: `suspects._iso`
-            # scores a scattered subset of the same corpus, and the guard below is
-            # the whole reason to come through here for it. numpy, not a tensor, so
-            # it still indexes `v` after the fallback moves it off the card.
-            sim = (v[i] if hasattr(i, "__len__") else v[i:i + chunk]) @ v.T
-            return (then(sim) if then else sim), v
-        except (torch.OutOfMemoryError, RuntimeError) as e:
-            if v.device.type != "cuda":
+            qq = (v[rows.to(v.device)] if q is None else q).to(dev, dt)
+            rr = rows.to(dev)
+            at = torch.arange(len(rows), device=dev)
+            cols = max(k, budget // (qq.element_size() * max(len(rows), 1)))
+            top = torch.full((len(rows), k), -2.0, device=dev, dtype=dt)
+            col = torch.full((len(rows), k), -1, device=dev, dtype=torch.long)
+            for c in range(0, n, cols):
+                sim = qq @ v[c:c + cols].to(dev, dt, non_blocking=True).T
+                own = (rr >= c) & (rr < c + sim.shape[1])
+                sim[at[own], rr[own] - c] = -2
+                bv, bc = sim.topk(min(k, sim.shape[1]), dim=1)
+                del sim
+                top, j = torch.cat([top, bv], 1).topk(k, dim=1)
+                col = torch.cat([col, bc + c], 1).gather(1, j)
+            return top.float().cpu().numpy(), col.cpu().numpy()
+        except torch.OutOfMemoryError:
+            if dev != "cuda":
                 raise
-            print(f"  chunk_sim: {e.__class__.__name__} on cuda, falling back to cpu")
-            v = v.cpu()
+            torch.cuda.empty_cache()
+            if budget > 64 << 20:
+                budget //= 4
+                continue
+            print("  topk_sim: card full at a 64 MB block, falling back to cpu", flush=True)
+            dev = "cpu"
 
 
 def semantic(db, table="emb_image", threshold=0.95, k=32, chunk=2048):
@@ -718,24 +810,16 @@ def semantic(db, table="emb_image", threshold=0.95, k=32, chunk=2048):
     neighbours where the median has 1, and thresholding alone yields 5e8 pairs
     of which the degenerate cluster is nearly all.
     """
-    import torch
-
     ids, v = vectors(db, table)
     if len(ids) < 2:
         return
     for i in range(0, len(ids), chunk):
-        # +1: every row is its own nearest neighbour
-        (top, col), v = chunk_sim(v, i, chunk,
-                                  lambda s: s.topk(min(k + 1, len(ids)), dim=1))
-        r, j = torch.nonzero(top >= threshold, as_tuple=True)
-        c = col[r, j]
+        top, col = topk_sim(v, np.arange(i, min(i + chunk, len(ids))), min(k, len(ids) - 1))
         # ordered, not filtered to the upper triangle - see `near`: with a k cap
-        # the upper-triangle filter loses asymmetric edges and strands rows
-        keep = (r + i) != c
-        # .numpy() matters: a 1-element torch tensor used as a numpy index is
-        # coerced through __index__ to a scalar, silently un-vectorising this
-        for a, b, s in zip(ids[(r[keep] + i).cpu().numpy()], ids[c[keep].cpu().numpy()],
-                           top[r[keep], j[keep]].float().cpu().numpy()):
+        # the upper-triangle filter loses asymmetric edges and strands rows.
+        # Self is already scored -2, below any threshold.
+        r, j = np.nonzero(top >= threshold)
+        for a, b, s in zip(ids[r + i], ids[col[r, j]], top[r, j]):
             yield (int(a), int(b), float(s)) if a < b else (int(b), int(a), float(s))
 
 
@@ -762,31 +846,50 @@ def arrive(db, limit=None, threshold=8, k=32):
 
     from . import pg
 
-    ids = [r[0] for r in db.execute(
-        f"SELECT id FROM images i WHERE {pg.pending('arrival')}"
-        f" ORDER BY {last()}" + (f" LIMIT {int(limit)}" if limit else ""))]
+    ids = [r[0] for r in db.execute(first(
+        "SELECT id FROM images i", pg.pending("arrival"), limit))]
     if not ids:
         return 0
     # interpolated, not a parameter: `where` is a SQL fragment `dedupe` splices
     # into a subquery, and these are ints straight out of the store
     dedupe(db, apply=True, where=f"i.id IN ({','.join(map(str, ids))})")
     live = dict(db.execute("SELECT id, path FROM images WHERE id = ANY(?)", (ids,)))
-    rows = db.execute("SELECT id, phash FROM images WHERE state = 'live'").fetchall()
-    all_ids = np.array([r[0] for r in rows])
+    # One binary COPY read as a numpy record, and a binary search where the
+    # dict was: as `fetchall`, two list comprehensions and a 9M-entry dict this
+    # was 17.3s a call against 5.8s (2026-10-09, 8.97M live rows), all of it
+    # Python holding the GIL the other lanes' threads wait on - the stage ran
+    # 9-16 rows/s in the pipeline (§ 14hp). psycopg's own row
+    # parser is that same per-row Python. 19 bytes of header, 2 of trailer,
+    # and each row is a field count and two length-prefixed int8s.
+    with db.pg.cursor() as cur, cur.copy(
+            "COPY (SELECT id, phash FROM images WHERE state = 'live' AND phash IS NOT NULL)"
+            " TO STDOUT (FORMAT BINARY)") as cp:
+        buf = b"".join(map(bytes, cp))
+    got = np.frombuffer(buf[19:-2], [("n", ">i2"), ("l1", ">i4"), ("id", ">i8"),
+                                     ("l2", ">i4"), ("ph", ">i8")])
+    order = np.argsort(got["id"])
+    all_ids = got["id"][order].astype(np.int64)
     codes = np.ascontiguousarray(
-        np.array([r[1] for r in rows], np.int64).view(np.uint8).reshape(-1, 8))
+        got["ph"][order].astype(np.int64).view(np.uint8).reshape(-1, 8))
     index = faiss.IndexBinaryFlat(64)
     index.add(codes)
-    row_of = {int(i): j for j, i in enumerate(all_ids)}
-    mine = [i for i in live if i in row_of]
+    # Four threads, not faiss's default of every core: the search is 4,096
+    # queries against 9M codes, it took all 20 cores for 9.9s of a 40.9s call
+    # (6.2 cores averaged over a backlog), and `clean`'s pool was what gave way
+    # to it (§ 14hp). Upstream feeds this stage ~50 rows/s; four threads are
+    # still above that.
+    faiss.omp_set_num_threads(4)
+    want = np.array(sorted(live), np.int64)
+    pos = np.searchsorted(all_ids, want).clip(max=len(all_ids) - 1)
+    here = all_ids[pos] == want
     cand = {}
-    if mine:
-        dist, nbr = index.search(codes[[row_of[i] for i in mine]], k + 1)
-        for r, i in enumerate(mine):
+    if here.any():
+        dist, nbr = index.search(codes[pos[here]], k + 1)
+        for r, i in enumerate(want[here].tolist()):
             cand[i] = [int(all_ids[n]) for d, n in zip(dist[r], nbr[r])
                        if d <= threshold and n >= 0 and int(all_ids[n]) < i]
     vec = suspects.vectors(db, set(cand) | {c for cs in cand.values() for c in cs})
-    now, edges, facts, stamp = _now(), [], [], []
+    now, edges, facts, stamp = utcnow(), [], [], []
     for i in live:
         best = max(((float(vec[i] @ vec[c]), c)
                     for c in cand.get(i, ()) if i in vec and c in vec),

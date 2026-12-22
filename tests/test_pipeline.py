@@ -4,12 +4,11 @@ A trickle into a cheap stage must not preempt a large backlog in an expensive
 one — that is what pinned the real pipeline to `clean` for 387 of 400
 consecutive chunks while 289k images waited to be embedded.
 """
-from _store import add, scratch, vec_table
+from _store import scratch, vec_table
 import itertools
 import pytest
 
 from pad import attrs
-from pad import db as dbmod
 from pad import pipeline
 from pad.pipeline import CPU, GPU, MIN_BATCH, _at_least, _count, step
 
@@ -179,8 +178,8 @@ def test_a_swap_heavy_stage_waits_for_a_real_batch(monkeypatch):
 
 def test_the_llm_stages_are_not_blocked_by_their_own_server(monkeypatch):
     """llama-swap holding 9GB is what makes the card look busy, and focus/attrs
-    are the stages talking to it. Gating them on gpu_busy() sleeps 60s waiting
-    for the model they are about to ask for again."""
+    are the stages talking to it. Gating them on the free card sleeps 60s
+    waiting for the model they are about to ask for again."""
     ran = []
     stages = [("embed-image", pipeline.GPU, "SELECT 1",
                lambda db, n: (ran.append("embed"), 1)[1]),
@@ -189,13 +188,20 @@ def test_the_llm_stages_are_not_blocked_by_their_own_server(monkeypatch):
     monkeypatch.setattr(pipeline, "STAGES", stages)
     monkeypatch.setattr(pipeline, "_has_work", set())
     monkeypatch.setattr(pipeline, "_at_least", lambda db, sql, n, name=None: True)
-    monkeypatch.setattr(pipeline, "gpu_busy", lambda *a, **k: True)
-    monkeypatch.setattr(pipeline, "_llm_resident", False)   # someone else's job
+    monkeypatch.setattr(pipeline.util, "vram_mb", lambda: 500)
+    monkeypatch.setattr(pipeline.util, "ram_gb", lambda: 64)
+    monkeypatch.setattr(attrs, "resident", lambda: True)
+    monkeypatch.setattr(pipeline, "_llm_resident", False)   # loaded before a restart
     assert pipeline.step(None, chunk=256)[0] == "artist-focus"
     assert ran == ["focus"]
     # and with nothing but card-hungry stages left, it still waits
     monkeypatch.setattr(pipeline, "STAGES", stages[:1])
     assert pipeline.step(None, chunk=256) == ("waiting-for-gpu", 0)
+    # ...but `--serial` holds every lane in one list, and a busy card is no
+    # reason to park the stages that never touch it
+    monkeypatch.setattr(pipeline, "STAGES", stages[:1] + [
+        ("clean", pipeline.CPU, "SELECT 1", lambda db, n: (ran.append("clean"), 1)[1])])
+    assert pipeline.step(None, chunk=256)[0] == "clean"
 
 
 def test_our_own_llm_on_the_card_is_evicted_for_a_stage_above_it(monkeypatch):
@@ -209,7 +215,8 @@ def test_our_own_llm_on_the_card_is_evicted_for_a_stage_above_it(monkeypatch):
     monkeypatch.setattr(pipeline, "STAGES", stages)
     monkeypatch.setattr(pipeline, "_has_work", set())
     monkeypatch.setattr(pipeline, "_at_least", lambda db, sql, n, name=None: True)
-    monkeypatch.setattr(pipeline, "gpu_busy", lambda *a, **k: True)
+    monkeypatch.setattr(pipeline.util, "vram_mb", lambda: 500)
+    monkeypatch.setattr(pipeline.util, "ram_gb", lambda: 64)
     monkeypatch.setattr(pipeline, "_llm_resident", True)
     monkeypatch.setattr(attrs, "unload", lambda: unloads.append(1))
     assert pipeline.step(None, chunk=256)[0] == "embed-image"
@@ -291,16 +298,15 @@ def test_every_stage_runs_on_the_rows_it_says_are_pending():
     vec_table(d, "emb_image", 4)
     sql = dict((name, s) for name, _, s, _ in pipeline.STAGES)
     assert pipeline.SPLIT_READY in sql["split"]
-    assert pipeline.FOCUS_READY in sql["artist-focus"]
     # and the runners' own queries accept them. `artist_text` is on image_side
     # now, which is what the runner joins.
     for where, extra in ((pipeline.SPLIT_READY, "sheet IS NULL"),
-                         (pipeline.FOCUS_READY, "NOT EXISTS (SELECT 1 FROM"
+                         (pipeline.GATE, "NOT EXISTS (SELECT 1 FROM"
                           " image_side s WHERE s.image_id = i.id"
                           " AND s.artist_text IS NOT NULL)")):
         d.execute(f"SELECT id FROM images i WHERE ({where}) AND {extra}").fetchall()
-    # the gate is in both the captioners' pending sets and the rows they run on
-    for name in ("caption-florence2", "caption-wd-tagger"):
+    # the gate is in the gated LLM stages' pending sets and the rows they run on
+    for name in ("artist-focus", "caption-qwen3-vl"):
         assert pipeline.GATE in sql[name], name
     d.execute(f"SELECT id FROM images i WHERE ({pipeline.CLEANED} AND {pipeline.GATE})"
               f" ORDER BY {pipeline.BY_PIXEL.format('i.id')}").fetchall()
@@ -312,7 +318,7 @@ def test_evict_llm_only_for_stages_that_want_the_card(monkeypatch):
     monkeypatch.setattr(pipeline, "_llm_resident", True)
     monkeypatch.setattr(attrs, "unload", lambda: calls.append(1))
 
-    pipeline._evict_llm(pipeline.GPU, "attrs")          # same resident model
+    pipeline._evict_llm(pipeline.GPU, "artist-focus")   # same resident model
     pipeline._evict_llm(pipeline.CPU, "clean")          # not the card at all
     assert calls == [] and pipeline._llm_resident
 
@@ -330,31 +336,33 @@ def test_every_runner_works_suspected_duplicates_last():
     import inspect
 
     from pad import align, caption, clean, embed, groups, neighbors, pixels
-    from pad import medium, notpix, outliers, variants
+    from pad import bg, medium, notpix, reject, variants
     from pad import dupes as dupes_mod
-    from pad import suspects
 
     # `outliers.run` is gone: its measure half merged into `pixels.run`, which
     # is the `measure` stage (redesign § 8).
     runners = (clean.run, variants.fill, pixels.run,
                embed.run_images, groups.run, notpix.run, medium.run, caption.run, align.pending,
                embed.run_texts, attrs.focus, neighbors.flagged, attrs.run,
-               dupes_mod.arrive, suspects.tiers)
+               dupes_mod.arrive, reject.run, bg.scene_run)
     missing = [f"{f.__module__}.{f.__name__}" for f in runners
-               if "dupes.last(" not in (src := inspect.getsource(f))
-               and not (f.__module__ == "pad.dupes" and "{last()}" in src)]
+               if not any(k in (src := inspect.getsource(f))
+                          for k in ("dupes.last(", "dupes.first("))
+               and not (f.__module__ == "pad.dupes"
+                        and ("{last()}" in src or "first(" in src))]
     assert not missing, missing
     # ...and it is still SQL once interpolated into the stage queries it orders
     d = scratch()
     from pad import dupes
     d.execute(f"SELECT id FROM images i ORDER BY {dupes.last()}").fetchall()
+    for limit in (None, 5):
+        d.execute(dupes.first("SELECT id FROM images i", "true", limit)).fetchall()
 
 
-def test_the_gate_lets_through_only_what_passes_all_three_checks():
-    """medium, the suspects tier and the arrival check, each able to hold an
-    image back on its own, and a person's answer outranking both models."""
-    from pad import dupes, medium, suspects
-
+def test_the_gate_lets_through_only_what_passes_every_check():
+    """medium and the arrival check, each able to hold an image back on its
+    own, a person's answer outranking the model, and the suspects tier holding
+    nothing: a live row has already survived the `reject` stage (pg.GATE)."""
     d = scratch()
     for i in range(1, 7):
         d.execute("INSERT INTO images (id, path, sha256, source, added_at, width, height, pixel_scale, n_colors, has_alpha, alpha_ratio, format, bytes, phash, dhash) VALUES (?, ?, ?, 't', now(), 8, 8, 1, 2, false, 0.0, 'PNG', 1, 0, 0)",
@@ -364,7 +372,7 @@ def test_the_gate_lets_through_only_what_passes_all_three_checks():
     # stage per call (redesign § 14dw).
     probes = {1: (0.9, "train", True),       # passes
               2: (0.01, "train", True),      # medium holds it
-              3: (0.9, "middle", True),      # suspects holds it
+              3: (0.9, "reject", True),      # suspects no longer holds it
               4: (0.9, "train", False),      # not checked for duplicates yet
               5: (0.01, "kept", True),       # a person said pixel art
               6: (0.9, "unscored", True)}    # a suspected duplicate
@@ -376,8 +384,54 @@ def test_the_gate_lets_through_only_what_passes_all_three_checks():
     d.execute("INSERT INTO dupe_edges (a_id, b_id, origin, cos, at)"
               " VALUES (6, 1, 'arrival', 0.999, now())")   # 6 is the suspect
     got = [i for i, in d.execute(f"SELECT id FROM images i WHERE {pipeline.GATE} ORDER BY id")]
-    assert got == [1, 5], got
-    assert suspects.tier_of(0.1, True, False, 0.95, 0.17) == "train"
-    assert suspects.tier_of(0.5, True, False, 0.95, 0.17) == "middle"
-    assert suspects.tier_of(0.99, True, True, 0.95, 0.17) == "kept"
-    assert suspects.tier_of(-1, True, False, 0.95, 0.17) == "unscored"
+    assert got == [1, 3, 5], got
+
+
+def test_a_stage_runs_when_it_fits_and_not_otherwise(monkeypatch):
+    """One reserve for the whole lane parked the 2.4 GB tagger behind a
+    stranger's 4 GB and let the 8.4 GB captioner start into an OOM. Each stage
+    is asked against its own need, and the LLM's 9 GB only against a card that
+    does not already hold it."""
+    monkeypatch.setattr(pipeline, "_llm_resident", False)
+    monkeypatch.setattr(attrs, "resident", lambda: False)
+    monkeypatch.setattr(pipeline.util, "vram_mb", lambda: 3000)
+    assert pipeline.fits("clean")
+    assert not pipeline.fits("embed-image") and not pipeline.fits("caption-qwen3-vl")
+    monkeypatch.setattr(attrs, "resident", lambda: True)
+    assert pipeline.fits("caption-qwen3-vl") and not pipeline.fits("align")
+    monkeypatch.setattr(pipeline.util, "vram_mb", lambda: 12000)
+    assert pipeline.fits("align") and pipeline.fits("embed-image")
+
+
+def test_imap_keeps_order_and_runs_no_more_than_there_is_room_for(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+    import threading
+    import time
+    from pad import util
+    live, peak, lock = [0], [0], threading.Lock()
+
+    def job(x):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(0.01)
+        with lock:
+            live[0] -= 1
+        return x * 2
+
+    with ThreadPoolExecutor(8) as ex:
+        monkeypatch.setattr(util, "pool", lambda: ex)
+        monkeypatch.setattr(util, "WORKERS", 8)
+        monkeypatch.setattr(util, "ram_gb", lambda: 64)
+        monkeypatch.setattr(util, "cores", lambda: 6)
+        assert list(util.imap(job, range(40), chunksize=3)) == [x * 2 for x in range(40)]
+        assert 2 <= peak[0] <= 6
+        # a full machine stops at half the pool, and only RAM takes it lower
+        peak[0] = 0
+        monkeypatch.setattr(util, "cores", lambda: 2)
+        assert len(list(util.imap(job, range(40)))) == 40 and peak[0] <= 4
+        peak[0] = 0
+        monkeypatch.setattr(util, "ram_gb", lambda: 1.2)
+        assert len(list(util.imap(job, range(40)))) == 40 and peak[0] <= 2
+    assert 2 <= util.cores() <= (os.cpu_count() or 2) and util.ram_gb() > 0

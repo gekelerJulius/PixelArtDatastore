@@ -8,14 +8,12 @@ it is not allowed to contradict.
 import contextlib
 import json
 import os
-import time
 import urllib.request
 
 from . import dupes, util, variants
 from .align import GATE
+from .db import utcnow
 
-PERSPECTIVES = ["side view", "top-down", "isometric", "front-facing", "three-quarter",
-                "back view", "flat/no perspective", "unclear"]
 # The coarse class the curriculum in docs/generation.md turns on. `style` stays
 # free text next to it: "8-bit RPG sprite" is the useful description and this is
 # the handle you can GROUP BY. Its whole point is being allowed to say the image
@@ -34,14 +32,6 @@ MEDIA = ["pixel art", "digital painting", "vector or flat illustration",
 # pixel art (mixed pixel sizes, a stray gradient) is a quality question for the
 # suspects deck, not a different medium. The hard cases are the ones that came
 # up while labelling; add to them rather than deciding the same one twice.
-MEDIA_RULES = [
-    "Taken with a camera? photograph - even when it shows pixel art.",
-    "A deliberate pixel grid you could redraw cell by cell? pixel art - even "
-    "inside a screenshot, scaled up, or JPEG-damaged.",
-    "A capture of a program or game? screenshot when a scene or viewport fills "
-    "it, user interface or text when menus, panels, code or text do.",
-    "Otherwise: the technique that covers most of the frame.",
-]
 MEDIA_MEANS = {
     "pixel art": ("a visible, deliberate grid of hand-placed pixels",
                   "sprites, tilesets, pixel fonts, a pixel-art game's screenshot, "
@@ -75,18 +65,6 @@ MEDIA_MEANS = {
     "unclear": ("the medium cannot be told",
                 "too small or cropped to judge, a collage with no dominant part"),
 }
-# Every list below ends in an escape hatch on purpose. Constrained decoding
-# makes the model return one of these values whatever it thinks, so without a
-# way to say "none" it must pick a real one: a sword sprite on a black
-# background has no time of day and no terrain, and forcing a choice there is
-# the same invention the ensemble is already being fixed for.
-TIMES = ["day", "night", "dawn or dusk", "indoor or artificial light",
-         "unclear", "not applicable"]
-SETTINGS = ["forest", "grassland", "desert", "snow or ice", "mountains",
-            "cave or dungeon", "beach or coast", "underwater", "swamp",
-            "volcanic", "city or town", "building interior", "sky or space",
-            "no setting - isolated subject", "unclear"]
-
 CAPTION_SCHEMA = {
     "type": "object",
     "properties": {"caption": {"type": "string"}},
@@ -385,32 +363,55 @@ def unload(host=LLM):
     """Ask llama-swap to evict the merge model.
 
     It holds ~9GB until its own idle timeout, and the stage after this one
-    wants the card. The pipeline survives that by waiting (pipeline.gpu_busy),
+    wants the card. The pipeline survives that by waiting (pipeline.fits),
     which is five minutes of nothing per attrs chunk.
     """
     with contextlib.suppress(Exception):
         urllib.request.urlopen(host.removesuffix("/v1") + "/unload", timeout=30).read()
 
 
-def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600):
+def resident(model=MODEL, host=LLM):
+    """Does llama-swap have the model up already? False if it cannot say.
+
+    The scheduler's own flag dies with the process and the 9 GB does not: a
+    restarted pipeline read its own model as a stranger's card.
+    """
+    try:
+        with urllib.request.urlopen(host.removesuffix("/v1") + "/running", timeout=5) as r:
+            return any(m.get("model") == model for m in json.load(r)["running"])
+    except Exception:
+        return False
+
+
+def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600, think=False, temperature=0):
+    """One chat completion. `prompt` is a string, a list of OpenAI content
+    parts when an image rides along (`caption.llamaswap`), or a whole list of
+    messages when the model is handed its own answer back
+    (`probes/caption_grounded.py`). With a `schema` the answer is constrained
+    to it and comes back parsed. `think` leaves the reasoning on, and
+    `max_tokens` then has to pay for it too."""
+    turns = prompt if isinstance(prompt, list) and prompt and "role" in prompt[0] \
+        else [{"role": "user", "content": prompt}]
     body = json.dumps({
-        "model": model, "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0, "max_tokens": max_tokens,
+        "model": model, "messages": turns,
+        "temperature": temperature, "max_tokens": max_tokens,
         # Qwen3.6 reasons by default and spends the whole token budget doing it
         # before it writes a character of the answer - 39s and an empty result.
-        "chat_template_kwargs": {"enable_thinking": False},
+        "chat_template_kwargs": {"enable_thinking": think},
         # the same switch again, spelled ollama's way: it ignores
         # chat_template_kwargs (and its own `think: false`, over the OpenAI
         # route), so qwen3:4b reasons for the whole 600 tokens and returns
         # content="" with the answer in a `reasoning` field. llama.cpp ignores
         # the unknown key, so one body serves both endpoints.
-        "reasoning_effort": "none",
+        **({} if think else {"reasoning_effort": "none"}),
         **({"response_format": {"type": "json_schema",
                                 "json_schema": {"name": "facets", "schema": schema}}}
            if schema else {}),
     }).encode()
+    # PAD_LLM_KEY: llama-swap wants no key, Strata (:8085) refuses without one
+    key = os.environ.get("PAD_LLM_KEY")
     req = urllib.request.Request(f"{host}/chat/completions", body,
-                                 {"Content-Type": "application/json"})
+                                 {"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})})
     out = json.loads(util.urlopen_retry(req))["choices"][0]["message"]["content"]
     return json.loads(out) if schema else out
 
@@ -422,6 +423,19 @@ def ask(prompt, model=MODEL, host=LLM, schema=CAPTION_SCHEMA, max_tokens=600):
 # risks the paraphrase drifting off the artist's own nouns, which are the whole
 # reason this slot outranks four vision models.
 FOCUS_MIN = 120
+
+# Above this, the text is spam and only its head can be about the picture. The
+# whole of it went to the model until 2026-10-19, and the stage stalled: under
+# the gate and scene order the first pending texts were 62k chars of "NYAN",
+# 101k of pi and 122k of "#challenge" (25k-102k tokens against a 12,288 context),
+# each a 400 that left its row pending, so every chunk died on the same eight.
+# The bound is the slot, not the context: `-c 12288 --kv-unified -np 6` is one
+# pool for six requests, ~2,048 tokens each when all are busy, and 4,000 chars
+# ran out of it mid-answer ("Context size has been exceeded", a 500). Digits and
+# CJK tokenise at one char a token, so a char cap is a token cap only at 1:1:
+# 356 prompt + 1,400 text + 200 answer fits. It cuts 0.65% of the texts asked,
+# keeping their head (p99 1,164 chars, 618 of a 0.5% sample).
+FOCUS_MAX = 1400
 
 # Extraction, never description. Two opposite failures, both measured on a
 # 30-row sample of reddit posts:
@@ -495,7 +509,8 @@ def _attempt(fn):
     return go
 
 
-def focus(db, limit=None, model=MODEL, where="true", redo=False, workers=PARALLEL):
+def focus(db, limit=None, model=MODEL, where="true", redo=False, workers=PARALLEL,
+          order="i.id"):
     """Distil the artist's words down to the part that is about the artwork.
 
     Writes `image_side.artist_text`, which source_text() then puts in the prompt
@@ -509,14 +524,11 @@ def focus(db, limit=None, model=MODEL, where="true", redo=False, workers=PARALLE
     """
     from . import pg
 
-    rows = db.execute(
-        "SELECT i.id, s.meta FROM images i JOIN image_side s ON s.image_id = i.id"
-        f" WHERE ({where}) AND "
+    rows = db.execute(dupes.first(
+        "SELECT i.id, s.meta FROM images i JOIN image_side s ON s.image_id = i.id",
+        f"({where}) AND "
         + (pg.pending("artist-focus") if not redo
-           else f"{pg.LIVE} AND i.has_meta")
-        + f" ORDER BY {dupes.last()}"
-        + (f" LIMIT {int(limit)}" if limit else "")
-    ).fetchall()
+           else f"{pg.LIVE} AND i.has_meta"), limit, order=order)).fetchall()
     groups = {}
     for row in rows:
         groups.setdefault(raw_text(row["meta"]), []).append(row["id"])
@@ -525,7 +537,7 @@ def focus(db, limit=None, model=MODEL, where="true", redo=False, workers=PARALLE
         if len(text) < FOCUS_MIN:
             return unlabel(text)
         if text not in _focus_memo:
-            out = ask(FOCUS_PROMPT.format(text=text), model, schema=None,
+            out = ask(FOCUS_PROMPT.format(text=text[:FOCUS_MAX]), model, schema=None,
                       max_tokens=200).strip()
             _focus_memo[text] = "" if out.upper().startswith("NONE") else out
         return _focus_memo[text]
@@ -545,7 +557,7 @@ def focus(db, limit=None, model=MODEL, where="true", redo=False, workers=PARALLE
         # trusts above every model and it arrives three stages after align
         # first looked (see align.UNSCORED).
         db.executemany("UPDATE images SET focus_at=?, aligned_at=NULL WHERE id=?",
-                       [(_now(), id_) for id_ in ids])
+                       [(utcnow(), id_) for id_ in ids])
         db.commit()
         for id_ in ids:
             yield id_, out, None
@@ -569,6 +581,12 @@ def build_prompt(db, row, blind=False, fields=None, template=None):
         "SELECT model, text FROM captions c WHERE image_id=? AND model NOT IN"
         " ('merged'" + (", 'dataset'" if blind else "")
         + "".join(f", '{m}'" for m in SKIP) + ")"
+        # a hand-written label is a caption row too (`gt-opus`, `gt-human`,
+        # `gt-corpus`), and until 2026-10-09 the merge was handed it: 1,476
+        # `merged` rows were written after their label, 957 of the 1,000
+        # corpus-set rows among them, and they scored 0.741 on the subject
+        # where a merge that had not read the answer scores 0.609 (§ 14hu)
+        " AND c.model NOT LIKE 'gt-%'"
         # the neighbour keywords are the one source with no look at this
         # image behind them, and on a 28-image sample about half of them
         # were wrong ("pixel art cherries" for boxing gloves, "kirby" for a
@@ -581,6 +599,9 @@ def build_prompt(db, row, blind=False, fields=None, template=None):
         "  WHERE a.image_id = c.image_id AND a.source = 'neighbours'"
         f"  AND a.cos >= {GATE}))",
         (row["id"],)).fetchall()
+    from .caption import CLEAR, layout
+    meta = json.loads(row["meta"]) if isinstance(row["meta"], str) else (row["meta"] or {})
+    lay = layout(meta.get("grid"))
     drawn = max(row["width"], row["height"]) // max(1, row["pixel_scale"])
     order = rank(drawn)
     # The trust order is this image's measured grounding where align has it,
@@ -608,6 +629,15 @@ def build_prompt(db, row, blind=False, fields=None, template=None):
                 f"{row['pixel_scale']}x)" if row["pixel_scale"] > 1 else "")
              + f"\n- {row['n_colors']} distinct colours"
              + f"\n- dominant colours: {', '.join((row['palette'] or [])[:6])}"
+             # florence2 miscounts a montage's cells and every captioner
+             # describes the grid instead of the subject (caption.LAYOUT)
+             + (f"\n- {lay[1]} Describe what it depicts and"
+                f" {'what changes across the frames' if lay[0] == 'gif' else 'how the cells differ'};"
+                f" never state a frame, cell, row or column count."
+                if lay else "")
+             # florence2 cannot be told, and says "on a black background"
+             + ("\n- the background is transparent; do not name a background colour"
+                if (row["alpha_ratio"] or 0) > CLEAR else "")
              # a person looked at this one and said what it is, so `medium`
              # is not a question here. It goes in the measured-facts block
              # rather than the sources block because that is what it is: the
@@ -649,11 +679,11 @@ def run(db, limit=None, model=MODEL, where="true", redo=False, blind=False,
     """
     from . import pg
 
-    rows = db.execute(
+    rows = db.execute(dupes.first(
         "SELECT i.id, i.width, i.height, i.n_colors, i.pixel_scale,"
-        " i.human_medium, s.palette, s.meta, s.artist_text"
-        " FROM images i LEFT JOIN image_side s ON s.image_id = i.id"
-        f" WHERE ({where}) AND "
+        " i.alpha_ratio, i.human_medium, s.palette, s.meta, s.artist_text"
+        " FROM images i LEFT JOIN image_side s ON s.image_id = i.id",
+        f"({where}) AND "
         # pending is the stage's own stamp. It was "no merged caption" - not
         # "no style", which would have left every row immortal once the facet
         # half was paused, the one thing a stage here must never be.
@@ -663,11 +693,8 @@ def run(db, limit=None, model=MODEL, where="true", redo=False, blind=False,
         # of a variant family inherits its facets through `image_facets`
         # rather than paying 0.96s for the same answer. --redo still reaches
         # them, because re-running deliberately is not the same as pending.
-        + ("" if redo else " AND " + variants.not_inherited())
-        + f" ORDER BY {dupes.last()}"
-        + (f", {order}" if order else "")
-        + (f" LIMIT {int(limit)}" if limit else "")
-    ).fetchall()
+        + ("" if redo else " AND " + variants.not_inherited()),
+        limit, order=order or "i.id")).fetchall()
     # every prompt is built here, on this thread, because the connection
     # belongs to it; only the http call is handed to the pool.
     prompts = [build_prompt(db, row, blind, FIELDS_CAPTION) for row in rows]
@@ -675,18 +702,14 @@ def run(db, limit=None, model=MODEL, where="true", redo=False, blind=False,
     # try/finally, because the caller does not always reach the end: the
     # pipeline's _drain raises out of this loop after eight consecutive
     # failures, and leaving the merge model resident then means 9GB of card the
-    # next stage waits on (gpu_busy) rather than uses.
+    # next stage waits on (pipeline.fits) rather than uses.
     try:
         for row, (a, err) in zip(rows, util.tmap(asker, prompts, workers)):
             if err is not None:
                 yield row["id"], None, err
                 continue
-            now = _now()
-            db.execute("INSERT INTO captions (image_id, model, text, created_at)"
-                       " VALUES (?,'merged',?,?) ON CONFLICT (image_id, model)"
-                       " DO UPDATE SET text=EXCLUDED.text,"
-                       " created_at=EXCLUDED.created_at",
-                       (row["id"], a["caption"], now))
+            now = utcnow()
+            db.execute(pg.CAPTION, (row["id"], "merged", a["caption"], now))
             # the old text vector was built from the raw captions just replaced
             db.execute("DELETE FROM emb_text WHERE image_id=?", (row["id"],))
             db.execute("UPDATE images SET attrs_at=?, text_at=NULL,"
@@ -694,14 +717,8 @@ def run(db, limit=None, model=MODEL, where="true", redo=False, blind=False,
             db.commit()
             yield row["id"], a, None
     finally:
-        # the pipeline passes False and decides for itself: attrs, artist-focus
-        # and the qwen3-vl captioner are now one resident model, so evicting it
-        # at every chunk end paid a ~9GB reload ~15x an hour to help nobody.
-        # A standalone `pad attrs` still has to hand the card back.
+        # a standalone `pad attrs` hands the card back. False was the pipeline's,
+        # while attrs was a stage sharing qwen3-vl with the captioner: evicting
+        # it at every chunk end paid a ~9GB reload ~15x an hour (§ 14aa).
         if unload_after:
             unload()
-
-
-def _now():
-    import datetime
-    return datetime.datetime.now(datetime.UTC)

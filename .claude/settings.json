@@ -14,5 +14,18 @@
       "Bash(ruff check *)",
       "Bash(.venv/bin/ruff check *)"
     ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/docs-hook.sh"
+          }
+        ]
+      }
+    ]
   }
 }

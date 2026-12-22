@@ -13,6 +13,7 @@ everything through gluetun/mullvad when an IP gets rate limited.
 See docs/sources.md for what each source covers and its licence situation.
 """
 import contextlib
+import datetime
 import hashlib
 import html.parser
 import io
@@ -20,6 +21,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -33,6 +35,7 @@ import httpx
 from PIL import Image
 
 from . import db, features, ingest
+from .db import utcnow
 from .util import tmap
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -47,6 +50,13 @@ FLARESOLVERR = os.environ.get("PAD_FLARESOLVERR", "http://127.0.0.1:8191/v1")
 SEARX = os.environ.get("PAD_SEARX", "http://127.0.0.1:8081")
 PROXY = os.environ.get("PAD_PROXY")
 DATA = db.STORE / "data"
+# Below this much free space no scraper asks for another url. The disk reached
+# 0 bytes free twice (2026-10-11, 2026-10-12) with every scraper still
+# landing, and a full disk stops Postgres, not just the scrapers. The number
+# is the owner's (2026-10-13) and is a stop, not headroom: 154.1 GB landed in
+# the 24h before it was set (152.8 of it reddit-authors), so 100 GB is 16
+# hours gross and the daily purge is what keeps the disk off it (§ 14ig).
+FLOOR_GB = float(os.environ.get("PAD_DISK_FLOOR_GB", 100))
 DELAY = 1.5                    # seconds between requests to the same host
 # dumb static CDNs, no anti-bot and no rate limit worth respecting at this size
 FAST_HOSTS = {"i.redd.it": 0.15, "preview.redd.it": 0.15, "external-preview.redd.it": 0.15,
@@ -95,6 +105,18 @@ def throttle(host, delay=DELAY):
         wait = _last.get(host, 0) + delay - time.time()
         _last[host] = time.time() + max(wait, 0)
     if wait > 0:
+        time.sleep(wait)
+
+
+def room(wait=600):
+    """Block while the store's disk is under FLOOR_GB, saying so each `wait`.
+
+    A wait and not an exit: run-all.sh restarts a job that exits non-zero in
+    60s and ends one that exits 0 for good, and a parked walk keeps its place
+    in the listing, which a restart pages back to."""
+    while (free := shutil.disk_usage(db.STORE).free / 2**30) < FLOOR_GB:
+        print(f"  disk: {free:.0f} GB free, under the {FLOOR_GB:.0f} GB floor;"
+              " not landing (`pad purge` frees it)", flush=True)
         time.sleep(wait)
 
 
@@ -164,11 +186,47 @@ REFUSED_RUN = 5
 PATIENT_AFTER = 100
 _strikes, _refused = {}, {}
 
+# "Indefinitely" had no end: reddit-authors sat 22h on deleted ArtStation
+# images, re-asking each every 900s up to strike 181, and retry:pixilart reached
+# strike 1,705 the same way (2026-10-18). Both CDNs are S3 behind Cloudflare,
+# and S3 answers a missing object with a 403 AccessDenied - while the same hosts
+# served 200s to every live url. So that body is an answer about the url
+# (S3_GONE, permanent like a 404), and any host still refusing PATIENT_MAX after
+# its first refusal is declared FAILING in the log, skipped, and re-probed by
+# one request each PROBE_EVERY: a host that is really limiting us gets its hour
+# and comes back on its own; one that never does is a line in `pad status`.
+S3_GONE = b"<Code>AccessDenied</Code>"
+PATIENT_MAX, PROBE_EVERY = 3600, 3600
+_refusing, _failing = {}, {}
+
+
+class FailingHost(httpx.ConnectError):
+    """Skipped: the host has refused everything for PATIENT_MAX."""
+
+
+class Gone(Exception):
+    """An S3 AccessDenied: the object is gone, an answer like a 404."""
+
+
+def _skip(host):
+    if _fails.get(host, 0) >= DEAD_AFTER and not _oks.get(host):
+        raise DeadHost(f"{host}: dead host, skipped")
+    with _throttle_lock:
+        t = _failing.get(host)
+        if t is None:
+            return
+        if time.time() - t < PROBE_EVERY:
+            raise FailingHost(f"{host}: failing host, skipped")
+        _failing[host] = time.time()       # this request is the probe; the rest wait
+
 
 def _answered(host):
     _oks[host] = _oks.get(host, 0) + 1
     _strikes[host] = max(_strikes.get(host, 0) - 1, 0)
     _refused[host] = 0
+    _refusing.pop(host, None)
+    if _failing.pop(host, None):
+        print(f"!! host {host} answering again", flush=True)
 
 
 def _limited(host, code, headers=None):
@@ -182,7 +240,15 @@ def _limited(host, code, headers=None):
     wait = min(int(ra) if ra.isdigit() else COOL_BASE * 2 ** (n - 1), COOL_MAX)
     with _throttle_lock:
         _last[host] = max(_last.get(host, 0), time.time() + wait)
-    print(f"  cooling {host}: {code}, {wait}s (strike {n})", flush=True)
+        since = _refusing.setdefault(host, time.time())
+        if time.time() - since >= PATIENT_MAX:
+            _failing[host] = time.time()
+    if host in _failing:
+        print(f"!! FAILING HOST {host}: {code} on everything for"
+              f" {(time.time() - since) / 3600:.1f}h (strike {n}); skipping its urls,"
+              f" one probe every {PROBE_EVERY // 60} min", flush=True)
+    else:
+        print(f"  cooling {host}: {code}, {wait}s (strike {n})", flush=True)
     return True
 
 
@@ -195,8 +261,7 @@ def get(url, timeout=20, retries=3, delay=DELAY, referer=None, accept=None):
                          if referer else {})
     if accept:                # i.redd.it content-negotiates: ask for text/html
         headers["Accept"] = accept   # and it hands back the post page, not the png
-    if _fails.get(host, 0) >= DEAD_AFTER and not _oks.get(host):
-        raise DeadHost(f"{host}: dead host, skipped")
+    _skip(host)
     attempt = 0
     while True:
         throttle(host, delay)
@@ -214,6 +279,9 @@ def get(url, timeout=20, retries=3, delay=DELAY, referer=None, accept=None):
             return r.content
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
+            if code == 403 and S3_GONE in e.response.content[:512]:
+                _answered(host)            # the host is fine; the object is not
+                raise Gone(url) from e
             limited = _limited(host, code, e.response.headers)
             # an exhausted 429 is the one sign of a limited IP: the host moves
             # to the VPN for the rest of the run (owner, 2026-09-15). Not reddit,
@@ -221,7 +289,7 @@ def get(url, timeout=20, retries=3, delay=DELAY, referer=None, accept=None):
             if (code == 429 and attempt >= retries - 1 and BLOCK_PROXY
                     and not host.endswith(("reddit.com", "redd.it"))):
                 _blocked.add(host)
-            if not (limited and _oks.get(host, 0) >= PATIENT_AFTER):
+            if not (limited and _oks.get(host, 0) >= PATIENT_AFTER and host not in _failing):
                 # 403/404/410 is an answer, not a hiccup: retrying it only spends
                 # the throttle again on a url the host will keep refusing
                 if code in (403, 404, 410) or attempt >= retries - 1:
@@ -247,6 +315,7 @@ def get_text(url, cf=False, retries=3, **kw):
     body = json.dumps({"cmd": "request.get", "url": url,
                        "maxTimeout": 60000}).encode()
     for attempt in itertools.count():
+        _skip(host)
         throttle(host, 0)                  # waits out a cool-down, nothing else
         throttle("flaresolverr", 2.0)
         req = urllib.request.Request(FLARESOLVERR, body,
@@ -257,7 +326,8 @@ def get_text(url, cf=False, retries=3, **kw):
         if code < 400:
             _answered(host)
             return s["response"]
-        if not (_limited(host, code, s.get("headers")) and _oks.get(host, 0) >= PATIENT_AFTER) \
+        if not (_limited(host, code, s.get("headers")) and _oks.get(host, 0) >= PATIENT_AFTER
+                and host not in _failing) \
                 and attempt >= retries - 1:
             raise urllib.error.HTTPError(url, code, "via flaresolverr", None, None)
 
@@ -379,8 +449,11 @@ _big_decode = threading.Lock()
 
 # Until 2026-09-15 `seen` recorded a timeout exactly like a 404, and a url once
 # in `seen` is never asked again, so every transient failure was lost for good.
-# An answer stays final; anything else is asked again after a day.
-PERMANENT = ("404", "410", "NoImage")
+# An answer stays final; anything else is asked again after a day. 401 is an
+# answer too: all 2,029 of them were wixmp (DeviantArt) urls whose signed
+# ?token= had expired, and retrying a dead token only re-spends the throttle
+# (2026-10-20). 403 stays retryable - it can be a limit on us (_limited).
+PERMANENT = ("401", "404", "410", "NoImage", "Gone")
 RETRY_AFTER, RETRY_TRIES = 86400, 3
 
 
@@ -395,9 +468,10 @@ def retry(db):
     from before `seen.item` existed is asked bare, without its title."""
     rows = db.execute(
         "SELECT source, url, item FROM seen WHERE image_id IS NULL AND err IS NOT NULL"
-        " AND err <> ALL(?) AND coalesce(tries, 1) < ? AND at < ?"
+        " AND err <> ALL(?) AND coalesce(tries, 1) < ? AND at < ? AND source <> ALL(?)"
         " ORDER BY source",
-        (list(PERMANENT), RETRY_TRIES, _at(time.time() - RETRY_AFTER))).fetchall()
+        (list(PERMANENT), RETRY_TRIES, utcnow() - datetime.timedelta(seconds=RETRY_AFTER),
+         [f"reddit:{s}" for s in DROPPED_SUBS])).fetchall()
     print(f"retry: {len(rows)} urls", flush=True)
     for source, group in itertools.groupby(rows, key=lambda r: r[0]):
         items = []
@@ -436,8 +510,16 @@ def harvest(db, items, source, license=None, limit=None, dest=None, workers=1, a
                 continue
             row = db.execute("SELECT image_id FROM seen WHERE md5(url) = md5(?)",
                              (it["url"],)).fetchone()
+            # ends the transaction that SELECT opened: `items` can be minutes
+            # between urls (a reddit dump, a dry author walk) and this sat
+            # "idle in transaction" for 16 of them, which a CREATE INDEX
+            # CONCURRENTLY waited out (revision 0016, 2026-10-09)
+            db.commit()
             if row and not (again and row[0] is None):
                 continue
+            # here, before the url is handed to a worker: what is already in
+            # flight still lands (workers x ahead files), nothing new starts
+            room()
             recent[it["url"]] = None
             if len(recent) > 4096:
                 del recent[next(iter(recent))]
@@ -466,6 +548,9 @@ def harvest(db, items, source, license=None, limit=None, dest=None, workers=1, a
                 # wiped data/lpc; never unlink a path the db references.
                 db.commit()   # per member: a 231-png archive is not one transaction
             except Exception as e:
+                # or the aborted transaction fails the `seen` write below and
+                # takes the whole crawl down with it
+                db.rollback()
                 err = e
         item = err and json.dumps(meta | {"url": url, "license": it.get("license") or license,
                                           "resolve": getattr(it.get("resolve"), "__name__", None)})
@@ -479,7 +564,7 @@ def harvest(db, items, source, license=None, limit=None, dest=None, workers=1, a
                    " VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT (md5(url)) DO UPDATE SET"
                    " image_id = coalesce(EXCLUDED.image_id, seen.image_id), at = EXCLUDED.at,"
                    " err = EXCLUDED.err, item = EXCLUDED.item, tries = coalesce(seen.tries, 1) + ?",
-                   (url, source, id_, _at(time.time()), err and _kind(err), item, 1))
+                   (url, source, id_, utcnow(), err and _kind(err), item, 1))
         db.commit()   # short transactions: the pipeline writes to this db too
         n += 1
         yield url, id_, err
@@ -604,8 +689,6 @@ class _Posts(html.parser.HTMLParser):
 # checked per record too, so an explicit --sub godot yields nothing either.
 SKIP_SUBS = {"godot"}
 
-REDDIT_SUBS = ("PixelArt", "pixelart", "PixelArtTutorials", "spriteart",
-               "PixelDailies", "Aseprite", "gamedevscreens", "IndieDev")
 REDDIT_SORTS = ("new", "top", "hot")
 
 
@@ -727,6 +810,7 @@ def _ingest_bytes(db, dest, name, blob, source, license, meta):
     p = dest / re.sub(r"[^\w.!-]+", "_", name)[-120:]
     if p.exists():       # already ingested on an earlier run; leave it alone
         return None
+    room()
     p.write_bytes(blob)
     return ingest.add(db, p, source, license,
                       meta=json.dumps(meta) if meta else None)
@@ -913,7 +997,7 @@ def _walk(db, key, source):
     if db:
         db.execute("INSERT INTO seen (url, source, image_id, at) VALUES (?, ?, NULL, ?)"
                    " ON CONFLICT (md5(url)) DO UPDATE SET source = EXCLUDED.source,"
-                   " at = EXCLUDED.at", (key, source, _at(time.time())))
+                   " at = EXCLUDED.at", (key, source, utcnow()))
         db.commit()
 
 
@@ -923,13 +1007,19 @@ def _walk(db, key, source):
 # 100 posts a request, `x-ratelimit-reset` when pushed.
 ARCTIC = "https://arctic-shift.photon-reddit.com/api/posts/search"
 # The dump's subs first (catch-up from 2026-01-01), then pixel-art subs never
-# scraped, then game fan-art subs, whose posts are mostly screenshots and memes
-# that medium gates out (owner, 2026-09-15). Order is crawl order.
-ARCTIC_SUBS = ("PixelArt", "AnimatedPixelArt", "PixelArtNSFW", "gamedevscreens", "IndieDev",
-               "PixelArtTutorials", "aseprite", "pico8", "gbstudio", "Playdate", "PixelDungeon",
-               "PixelArt_NSFW", "PixelArtWallpapers", "spriteart", "PixelDailies", "Unity2D",
-               "RPGMaker", "gamemaker")
-FANART_SUBS = ("Terraria", "StardewValley", "Undertale", "Deltarune")
+# scraped. Order is crawl order. The game subs (Terraria, StardewValley,
+# Undertale, Deltarune, PixelDungeon) and the game-dev subs (gamedevscreens,
+# IndieDev, RPGMaker, Unity2D, gamemaker, gbstudio, pico8, Playdate) are gone:
+# a pixel-art game's screenshot passes medium by definition, and 52-97% of what
+# each gave was its game, retired as `game-screenshot:<sub>` (owner 2026-10-18,
+# docs/measured/bookkeeping.md § 14jk).
+ARCTIC_SUBS = ("PixelArt", "AnimatedPixelArt", "PixelArtNSFW", "PixelArtTutorials", "aseprite",
+               "PixelArt_NSFW", "PixelArtWallpapers", "spriteart", "PixelDailies")
+# and `retry` skips their failed urls, which kept landing Terraria at 67/h
+# after the drop (2026-10-19)
+DROPPED_SUBS = ("Terraria", "StardewValley", "Undertale", "Deltarune", "PixelDungeon",
+                "gamedevscreens", "IndieDev", "RPGMaker", "Unity2D", "gamemaker", "gbstudio",
+                "pico8", "Playdate")
 NEGATIVE_SUBS = ("itookapicture", "DigitalArt", "blender")   # docs/sources.md
 
 
@@ -988,7 +1078,7 @@ def reddit_authors(db):
     for a in good_authors(db):
         key = f"arctic:author:{a}"
         at = _walked(db, key)
-        yield from arctic(author=a, after=at - 86400 if at else None)
+        yield from arctic(author=a, after=at.timestamp() - 86400 if at else None)
         _walk(db, key, "reddit-authors:walked")
 
 
@@ -1096,7 +1186,13 @@ def _pixeljoint_item(doc, page):
     t = re.search(r"<title>(.*?) @ PixelJoint", doc)
     return {"url": urllib.parse.urljoin(PIXELJOINT, m.group(1)), "page": page,
             "title": html.unescape(t.group(1)) if t else "",
-            "license": "unknown (pixeljoint user upload)"}
+            "license": "unknown (pixeljoint user upload)"} | _pixeljoint_author(doc)
+
+
+def _pixeljoint_author(doc):
+    # the profile id beside the name: a name can be changed, /p/<id>.htm cannot
+    m = re.search(r"Pixel Artist: </strong></td><td><a href='/p/(\d+)\.htm'[^>]*>([^<]*)</a>", doc)
+    return {"author": html.unescape(m.group(2)).strip(), "author_id": m.group(1)} if m else {}
 
 
 def pixeljoint(db=None, top=None):
@@ -1136,6 +1232,36 @@ def pixeljoint_recheck(db):
     print(f"pixeljoint-recheck: {len(pages)} pages", flush=True)
     for page in pages:
         yield from _pixeljoint_page(db, page, "pixeljoint:recheck-walked")
+
+
+def pixeljoint_authors(db):
+    """The artist of every pixeljoint row that has none: the walk stored page
+    and title and never read the name (TODO entry 109). A page that answers
+    without one, or is gone, gets '' so the row leaves this pass's pending set.
+    Lands no image, so it yields nothing; a generator because `harvest` is what
+    the scrape command drives."""
+    pages = {}
+    for id_, page in db.execute(
+            "SELECT s.image_id, s.meta->>'page' FROM image_side s JOIN images i"
+            " ON i.id = s.image_id WHERE i.source = 'pixeljoint'"
+            " AND s.meta->>'author' IS NULL AND s.meta->>'page' IS NOT NULL"):
+        pages.setdefault(page, []).append(id_)
+    print(f"pixeljoint-authors: {len(pages)} pages", flush=True)
+    for n, (page, ids) in enumerate(pages.items(), 1):
+        try:
+            got = _pixeljoint_author(get_text(page, delay=1.0))
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in (404, 410):
+                continue        # not an answer: a rerun asks again
+            got = {}
+        except Exception:
+            continue
+        db.execute("UPDATE image_side SET meta = meta || ?::jsonb WHERE image_id = ANY(?)",
+                   (json.dumps(got or {"author": ""}), ids))
+        db.commit()
+        if n % 500 == 0:
+            print(f"  pixeljoint-authors: {n} of {len(pages)} pages", flush=True)
+    yield from ()
 
 
 # --- The Spriters Resource: ripped game sheets ------------------------------
@@ -1229,9 +1355,3 @@ def spriters(db=None):
                 except Exception:
                     continue
                 _walk(db, page, "spriters:page")
-
-
-def _at(epoch):
-    """A `seen.at` value. The column is timestamptz; the scraper thinks in epochs."""
-    import datetime
-    return datetime.datetime.fromtimestamp(epoch, datetime.UTC)

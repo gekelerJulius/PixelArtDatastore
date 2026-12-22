@@ -1,0 +1,79 @@
+# Stage A as an autoregressive model over per-pixel link tokens (pad.gen.edgecol.arlink, part 29 option 6, part 31):
+# hold1's width and depth, from scratch, plain CE a token; the masked A's knobs below stay off (train.py asserts it).
+[train]
+model = "ar"
+data = "scratchpad/s64b"
+plan_k = "scratchpad/plan_k1024_s64.npy"
+init = ""
+batch = 32
+lr = 3e-4
+betas = [0.9, 0.95]
+wd = 0.05
+clip = 1.0
+ema = 0.999
+plan_drop = 0.1
+cdrop = 0.15
+rp = 1.0           # unused by an AR A
+rmin = 0.0         # A: the hidden share is at least this (rmin + (1 - rmin) U^(1/rp)); 0 off
+flip = 0.0         # the revision loss (nets.a_loss): off in the deploy recipe
+cool = 0           # the LR cooldown's steps (train.py): 0 keeps the LR constant, the cooldown comes last
+plateau = 0.0      # LR x this after `patience` stalled evals (harness.run): 0 keeps it constant
+patience = 0       # stalled evals before a plateau step
+flat = 0.0         # A: > 0 the held BCE's fall an hour steps the LR, not the evals (harness.run)
+self_flip = 0.0    # the self-drawn revision loss's weight (nets.a_loss): off
+map_noise = 0.0    # the first guess fed sampled at this temperature (nets.a_loss, todo/207): off, A reads the average
+prior = ""         # the scene prior that partly redraws training plans (train.py): off, A trains on real plans
+redraw = 0.0       # the share of windows given a partly redrawn plan
+pfeat = ""         # the AR scene prior whose cell states A reads (arch.pf, todo/209 arm 1): off
+pf_drop = 0.0      # the share of windows trained without them (zeros), beside the plan-dropped ones
+ddo = ""           # DDO's pool of the chain's draws (pad.gen.edgecol.pool, part 27): "" off, the CE recipe
+ddo_alpha = 0.0    # DDO: the fake term's weight (a run sets it, e.g. 1; 0 so older checkpoints resume)
+ddo_tau = 0.0      # DDO: d = (ref's per-window mean loss - this net's) / tau, e.g. 0.01
+ddo_rate = 0.0     # A under DDO: the per-kind join-rate hold's weight (part 30): off
+malis = 0.0        # A: the constrained-MALIS BCE's weight (nets.a_loss, part 29): off
+malis_pow = 1.0    # MALIS pair counts to this power (part 29); 1 = as counted
+malis_rate = false # MALIS scaled by each window's hidden share (part 29, malis6): off
+anchor = false     # A: plain BCE toward init's frozen probabilities, truth only via MALIS (malis7): off
+lsd = 0.0          # A: the LSD head's MSE weight (arch.lsd, nets.lsds, part 29): off
+corner = 0.0       # A: the hidden links around real border turns, BCE again at this weight (nets.turns): off
+corner_bal = false # A: the corner term weighted to the window's cut rate (nets.a_loss corner_bal): off
+bself = 0.0        # B: up to this share of known regions in B's own one-shot colours (nets.b_loss own): off
+bnoise = 0.0       # B: its shares scaled by exp(N(0, U(0, bnoise))) a colour (nets.jitter): off
+bdrawn = ""        # B: a pool.py --links pool of A's drawn links, majority real colours as targets: off
+bdrawn_share = 0.5 # the share of each batch's rows on the pool's drawn links (with bdrawn)
+refit = ""         # A: a best-of-k pool of A's own drafts (pad.gen.edgecol.pool --k) mixed into batches: off
+refit_share = 0.5  # the share of a batch the refit pool fills
+cut = 0.0          # B: share of windows with extra region-shaped cuts, touch rule off (option 3): off
+
+zfree = 0.0        # A with arch.zdim: the seed's free bits, nats a dimension (train.py)
+zkl = 1.0          # A with arch.zdim: the seed's KL weight, 1 the ELBO's scale
+deep_k = 0         # A: > 0 a deep_share of steps carry the map over this many gradient-free passes (todo/213): off
+deep_grad = 0      # A: passes with gradient after the deep_k ones, the last scored (on: 2; 0 = off for resumes)
+deep_share = 0.0   # A: the share of steps on the deep map
+fcol_smin = 4       # A with arch.fcol: the smallest known-joins fragment shown its colour (nets.frag_real)
+fcol_swap = 0.3     # A with arch.fcol: the top share of shown fragments swapped to a wrong colour
+fcol_show = 0.5     # A with arch.fcol: the share of windows shown any colour
+[train.arch]
+d = 384
+depth = 8
+w = 0              # no conv trunk
+pk = 1024
+nl = 4
+self_cond = false
+det = false        # the detail token (nets.detail): the window's lone-pixel share, binned
+cnt = true
+regf = false
+cover = false
+pf = 0             # A: the AR scene prior's cell-state width fed on each plan cell (todo/209 arm 1); 0 off
+lsd = false        # A: the local-shape-descriptor head (nets.lsds, part 29); needs train.lsd
+pal = false        # A: the window's palette as a global token (nets.pal_in, part 29): off
+guide = false      # A: a degraded colour image of the window (nets.guide_in, T3 in idea-survey 08): off
+share = false      # B: each colour's share of the window, painted and owed (nets.shares): off
+regn = false       # B: each colour's region count, target and owed (nets.colstats): off
+zdim = 0           # A: a whole-window seed (nets.LinkNet.encode, todo/212): off
+cq = 0             # A: the learned coarse code's channels a cell (nets.LinkNet.code, todo/215): off
+cqs = 8            # its cell in px
+cql = 5            # its FSQ levels a channel
+cqrep = false      # the code replaces the plan
+cqsig = false      # iFSQ bound for tanh
+fcol = false       # A: provisional colours of the known fragments (nets.frag_in, todo/217): off

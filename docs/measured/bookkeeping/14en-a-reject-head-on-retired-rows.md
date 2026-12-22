@@ -1,4 +1,4 @@
-## 14en. v36's reject tier is 30% bad; a head fit on the retired half ranks it 2.7x
+# 14en. v36's reject tier is 30% bad; a head fit on the retired half ranks it 2.7x
 
 *2026-09-22, `probes/reject_head77.py`, TODO entry 77.*
 
@@ -162,3 +162,21 @@ reading of the bar, and below 5% it has one look, not two.
 `probes/reject_head77_retire.py` dry-ran the list (367,460 ids of a 1,837,302
 pool, anyone who answered a `reject%` deck excluded) and `--apply` retired
 exactly those, `retire_fires`' two-invocation shape for its reason.
+
+### The retire, and why it first ran at 100 rows a minute
+
+`--apply` finished 2026-09-22: **349,564** images retired under the reason or
+as `: recolour of` it (byte copies and recolours follow their id through
+`retire_family`), **15,012** skipped as a family member someone answered keep
+or already retired. Its files went in the second `pad purge` (§ 14ds).
+
+The first run managed ~100 ids a minute - a 344k-row pass at about 2.5 days -
+and neither per-row commits nor the candidate query's shape was why. psycopg
+server-prepares a statement on its 5th execution, and Postgres then switches
+to a generic plan that cannot see the parameter: for a 1200x1200 image that
+plan scans every live image of that size instead of the id's few `dupe_edges`,
+**1,383 ms against 0.7 ms** per id. `db.connect` now sets
+`plan_cache_mode = force_custom_plan`; a 500-id chunk replayed in a rolled-back
+transaction went **240 s -> 1.2 s**, and the rest of the pass ran at
+~19,000 ids a minute. It applies to every connection, so any loop with a
+skewed parameter got the same fix.

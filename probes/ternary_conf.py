@@ -13,7 +13,6 @@ Reads PAD_GGUF_HOST (caption.CHALLENGER), so it scores whatever is served
 there and never touches the pipeline's endpoint or the store.
 """
 import json
-import os
 import re
 import sys
 import time

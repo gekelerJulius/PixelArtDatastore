@@ -68,6 +68,9 @@ before a stage-level number exists: the cutover is ~4.7h plus five thresholds
     ./gpu-job.sh imgdrift .venv/bin/python -m pad finetune --image \
         --limit 14400 --batch 24 --val-every 60 --drift 4.0
 
+(`--val-every` was a step count and is gone: the run evaluates on a clock now,
+`--eval-min`, so 60 steps at 4.0 s/step is `--eval-min 4`.)
+
 66,741 available pairs, 4,018,176 trainable params (0.35% of 1.14B), lr 2e-5 on
 OneCycle, **4.0 s/step** with the card at 100% and 197W of a 200W cap - so the
 whole gate, both runs plus two verifications, was under three hours of card.

@@ -1,0 +1,39 @@
+# EAM on the pixel student (probes/student_eam.py): eam.toml's run with the student as the policy. Every value that
+# is not the generator's own is eam.toml's, so a difference between the two runs is the generator's.
+[eamstudent]
+k = 1              # native pixels: the reward's avg_pool is the identity
+quant = ""         # unused: the student is 97M parameters in bf16 autocast
+warm = "scratchpad/student/sduo4/h2.pt:raw"   # the best finished student bench (KID 0.116 on scene128 at 8 steps)
+head = "scratchpad/eam_reward/head_fakes_sduo4h2.pt"   # fitted on this warm's finished draws of prompts.json
+prompts = "scratchpad/eam_reward/prompts.json"
+text = "scratchpad/eam_reward/feats/text.npy"
+rank = 32
+warmup = 0         # rank 0 (every weight) wants ~20
+lam = 1.0
+c = 1.0
+self_v = true
+n_t = 4
+seeds = 4
+samples = 128
+chunk = 32
+lr = 1e-4
+wd = 1e-4
+clip = 1.0
+
+[eamstudent.sampler]   # only steps and cfg are read; the rest is eam.toml's so the table loads
+steps = 8          # sduo4's deploy steps
+shift = 4.0
+cfg = 3.0
+style_cfg = 6.0
+cfg_t = [0.0, 1.0]
+t_fit = 0.5
+t_freeze = 0.1
+refine = ""
+n_colors = 16
+ncol_scale = 0.8
+rich = 128
+potts = [0.006, 0.0015]
+chroma = 0.8
+lstretch = 1.0
+twin = 3
+dither_hold = ""

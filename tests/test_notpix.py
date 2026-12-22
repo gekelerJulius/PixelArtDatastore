@@ -4,7 +4,6 @@ from _store import NOW, add, scratch, vec_table
 import numpy as np
 
 from pad import notpix
-from pad.db import connect
 
 
 def test_scores_stores_and_resumes(monkeypatch):
@@ -51,7 +50,7 @@ def test_the_prompt_list_still_separates_real_negatives(db):
     from sklearn.metrics import roc_auc_score
 
     z = lambda where, n: [r[0] for r in db.execute(
-        "SELECT s.notpix FROM images i JOIN stats s ON s.image_id=i.id"
+        "SELECT s.notpix FROM images i JOIN image_stats s ON s.image_id=i.id"
         f" WHERE {where} AND s.notpix IS NOT NULL ORDER BY i.id LIMIT ?", (n,))]
     ql = ",".join(f"'{s}'" for s in NEGATIVE_SOURCES)
     pos, neg = z("i.source='reddit:PixelArt'", 4000), z(f"i.source IN ({ql})", 4000)

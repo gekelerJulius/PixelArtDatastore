@@ -1,4 +1,4 @@
-## 83. Rerank sampled captions by the content-only image-text cosine — done
+# 83. Rerank sampled captions by the content-only image-text cosine — done
 
 **Result: the rerank works, but the "content-only" half of the idea does not.**
 Written up as `docs/measured/captioners.md` § 14eh; probe is

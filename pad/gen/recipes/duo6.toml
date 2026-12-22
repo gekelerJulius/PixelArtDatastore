@@ -1,0 +1,91 @@
+# duo6's arm L (scratchpad/duo6.sh): the scene LoRA under DUO critics, plan captions at 0.5, the palette head, and
+# the deploy sampler for its rollouts. Arm LP is this with --set train.captions='"parts"'.
+[train]
+k = 2
+quant = "int8"
+min_side = 128
+max_side = 512
+pref = 4.0
+tokens = 1792
+captions = "plan"
+plan_share = 0.5
+hold = "scratchpad/scene128/real_ids.json"
+warm = "scratchpad/iris_scene_k2_ddo/last.pt"
+chunk = 1024
+ema = 0.999
+t_mu = 1.0
+rot = false
+max_skip = 1000
+rank = 64
+w_sig = 1.0
+w_pix = 2.0
+w_col = 1.0
+w_full = 1.0
+w_orph = 0.3
+w_near = 0.3
+w_txt = 0.3
+w_mat = 0.3
+pix_net = "resnet18.tv_in1k"
+adt_k = 2
+adt_dwarm = 200
+ncol_cap = 128
+pull_crops = true
+duo_acc = [0.6, 0.8]
+duo_b = 8
+duo_dsteps = 2
+r1_pix = 0.1
+# discrete_step.py on the full-only critic (51h): first-order gain predicted +17..+70 for a pixel flip, realised -0.7..-2.9, no better than random flips;
+# R1 flattens the critic at reals only, so its slope where the draws are is unconstrained. R2 is the same penalty at the fakes (todo/180)
+r2_pix = 0.0
+# sig has no R1 (its backbone is out of the graph in a critic step) and its gradient is 1.5% faithful at an L2 step of 8
+# against 50-90% for pix and full (probes/sig_gradient.py, todo/180); a noise-consistency penalty is the one-forward stand-in
+sig_cr = 0.0
+sig_cr_sigma = 0.02
+sig_cr_kind = "noise"
+# DiffAugment for pixel art (owner, 2026-11-04): both moves keep the grid and the palette's size, and go on reals and fakes
+# alike, so neither is a tell; the critics' gradient is taken through them. Sizes are a first guess, not a measurement.
+aug_flip = 0.0
+# a verified palette-flip search on the full critic gained +7.7 logits by speckling 12-24% of pixels while sig read it -0.27: the
+# critic rewards noise it never saw as a fake, so its gradient points at noise the finish then removes (todo/180, discrete_step.py)
+full_adv = 0.0
+aug_shift = 0.0
+pix_lr = 1e-4
+# todo/180 root cause: the pull's gradient is a surrogate (snap straight-through, trajectory detached, guidance branches cut,
+# 2 of 25 calls) that turns against its own critic at Adam's step size. dpo > 0 replaces it: M finished deploy draws per G
+# step, ranked by the critics, the Diffusion-DPO margin against dpo_ref. beta is a first guess, not a measurement
+dpo = 0
+dpo_beta = 1000.0
+dpo_ref = ""
+# guidance distillation: the caption velocity learns warm's guided one at sampler.cfg / style_cfg, so deploy draws at cfg 1;
+# an exact one-forward target with no rollout, where the pull was a surrogate (distill.py)
+distill = false
+# the flow loss alone, the pull's control: does the held-out flow loss still rise at 1 row a step without it
+flow_only = false
+# rows per LoRA step under distill or flow_only (1 = every row its own step); distill at 1 row and lr 1e-4 drifted off its
+# held-out target after 30 min
+accum = 1
+# the LoRA's AdamW rate; a dose test (todo/180: does a fixed critic's logit move under the pull) raises it, set after the
+# optimizer state loads because that state carries its own rate
+lr = 1e-4
+pal_aux = 1.0
+pal_adv = 1.0
+
+# the rollout draws as deploy.toml does, with the palette Lloyd-moved each step until t_freeze, so the head keeps the
+# critics' pull through the fit
+[train.sampler]
+steps = 25
+shift = 4.0
+cfg = 3.0
+style_cfg = 6.0
+cfg_t = [0.0, 1.0]
+t_fit = 0.5
+t_freeze = 0.1
+refine = "lloyd"
+n_colors = 16
+ncol_scale = 0.8
+rich = 128
+potts = [0.006, 0.0015]
+chroma = 0.8
+lstretch = 1.0
+twin = 3
+dither_hold = ""

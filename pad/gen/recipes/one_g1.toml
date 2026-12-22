@@ -1,0 +1,26 @@
+# One model, G1 (part 36, todo/219): ~40M on s64b's windows, the palette and plan given (plan dropped 10%), the
+# caption dropped 10%; read on the bench against A + B on real inputs (DINO 3.72, caption top5 64%).
+[train]
+data = "scratchpad/s64b"
+plan_k = "scratchpad/plan_k1024_s64.npy"
+caps = "scratchpad/plan_prior/caps.npz"
+batch = 32
+lr = 3e-4
+betas = [0.9, 0.95]
+wd = 0.05
+clip = 1.0
+ema = 0.999
+warmup = 1000
+rp = 3.0           # hidden share U^(1/rp): A's choice, the start of a draw is where it errs
+plan_drop = 0.1
+cap_drop = 0.1
+w_links = 0.5      # A's links as an auxiliary BCE (part 11)
+w_plan = 0.1       # the plan codes from the 16 x 16 level when the plan is dropped
+decay_from = 0      # a fork's anneal: the LR falls linearly to 0 from this step over decay_steps (0 = flat)
+decay_steps = 0
+[train.arch]
+d = 512
+depth = 12
+heads = 8
+w = 128
+pk = 1024

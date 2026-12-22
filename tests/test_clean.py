@@ -5,11 +5,10 @@ a yardstick here — it is never an input — so the blind section below exercis
 exactly the same code path that runs on a scraped JPEG with no metadata.
 """
 from _store import add, scratch, vec_table
-import json
 import os
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from pad import clean
 
@@ -34,7 +33,7 @@ def test_against_known_palettes(rows, tmp):
     for quality, need in ((95, 1.0), (80, 0.85)):
         exact = 0
         for i, row in enumerate(rows):
-            truth = int(json.loads(row["meta"])["max_colors"])
+            truth = int(row["meta"]["max_colors"])
             path, orig = jpeg(tmp, row["path"], 8, quality, f"t{i}_q{quality}")
             img, info = clean.restore(path)
             got = np.asarray(img.convert("RGB"))
@@ -84,12 +83,10 @@ def test_lossless_untouched(db):
     PNG invented a 2x grid and the block median then mixed neighbouring colours
     into new ones, inflating a 311-colour sheet to 497.
     """
-    from pad import features
 
     rows = db.execute(
         "SELECT path, n_colors, pixel_scale FROM images "
-        "WHERE source IN ('pxart', 'pixelgpt', 'pixelgpt-contactsheet') "
-        "ORDER BY id LIMIT 20").fetchall()
+        "WHERE source = 'pxart' AND state = 'live' ORDER BY id LIMIT 20").fetchall()
     for row in rows:
         img, info = clean.restore(row["path"])
         assert info["was_lossy"] == 0
@@ -149,8 +146,9 @@ def test_pool_run(tmp):
                   " VALUES (?,?,'dhash',0.999,now())", [(1, 2), (5, 99)])
     assert list(clean.run(d, where="id < 5", root=os.path.join(tmp, "derived"),
                           redo=True))
-    assert d.execute("SELECT count(*) FROM images WHERE shape_sha IS NULL")\
-            .fetchone()[0] == 4, "a redo must drop the signatures it invalidates"
+    # ...and signs them again from the new pixels in the same pass (_derive)
+    assert d.execute("SELECT count(*) FROM images WHERE id < 5 AND shape_sha = 'x'")\
+            .fetchone()[0] == 0, "a redo must drop the signatures it invalidates"
     assert d.execute("SELECT cos FROM dupe_edges WHERE a_id=1").fetchone()[0] is None, \
         "a redo must un-score the pairs whose vector it just dropped"
     assert d.execute("SELECT cos FROM dupe_edges WHERE a_id=5").fetchone()[0] == 0.999
@@ -182,6 +180,54 @@ def test_sprite_on_a_big_canvas(tmp):
     up.save(f"{tmp}/sprite5.png")
     assert clean.restore(f"{tmp}/sprite5.png")[1]["scale"] == 5
     print("  sprite on a 91%-background canvas keeps its grid; a 5x upscale is found")
+
+
+def test_shifted_upscale_restores_exactly(tmp):
+    """A lossless 8x upscale cropped off the corner comes back at its drawn
+    size, every pixel its own, the partial border blocks included."""
+    rng = np.random.default_rng(2)
+    art = rng.integers(0, 256, (20, 30, 4), dtype=np.uint8)
+    art[..., 3] = 255
+    up = np.kron(art, np.ones((8, 8, 1), np.uint8))[3:, 5:]
+    Image.fromarray(up).save(f"{tmp}/shift.png")
+    img, info = clean.restore(f"{tmp}/shift.png")
+    assert info["scale"] == 8 and img.size == (30, 20), info
+    assert (np.asarray(img.convert("RGBA")) == art).all()
+
+
+def test_shifted_lossy_upscale_is_found(tmp):
+    """The same crop through JPEG: the tolerant grid starts at (0, 0) and
+    missed it, so the screenshot kept full size and its noise."""
+    rng = np.random.default_rng(3)
+    pal = rng.integers(0, 256, (6, 3), dtype=np.uint8)
+    art = np.full((24, 32, 3), (40, 90, 160), np.uint8)
+    art[6:18, 8:24] = pal[rng.integers(0, 6, (12, 16))]
+    up = np.kron(art, np.ones((6, 6, 1), np.uint8))[1:, 3:]
+    Image.fromarray(up).save(f"{tmp}/shift.jpg", quality=95, subsampling=0)
+    img, info = clean.restore(f"{tmp}/shift.jpg")
+    assert info["scale"] == 6 and img.size == (32, 24), info
+
+
+def test_smooth_photo_has_no_grid(tmp):
+    """A blurred field passes the flatness test at every k - a block's mean
+    deviation is small when nothing in it is sharp - and was restored at 64,
+    512 px to 8. It has no edges on any lattice, so it keeps its size."""
+    rng = np.random.default_rng(0)
+    noise = Image.fromarray((rng.random((512, 512, 3)) * 255).astype(np.uint8))
+    noise.filter(ImageFilter.GaussianBlur(8)).save(f"{tmp}/photo.jpg", quality=90)
+    _, info = clean.restore(f"{tmp}/photo.jpg")
+    assert info["scale"] == 1, info
+
+
+def test_webp_codec_decides_lossy(tmp):
+    """A lossless WebP is not lossy because of its format name."""
+    im = Image.fromarray(np.zeros((16, 16, 3), np.uint8))
+    for lossless, anim in ((True, False), (False, False), (True, True), (False, True)):
+        p = f"{tmp}/x{lossless}{anim}.webp"
+        extra = {"save_all": True, "append_images": [im.rotate(90)]} if anim else {}
+        im.save(p, lossless=lossless, **extra)
+        with Image.open(p) as f:
+            assert clean._lossy(f) is not lossless, (lossless, anim)
 
 
 def test_animation_becomes_a_keyframe_montage(tmp_path):
@@ -217,3 +263,52 @@ def test_a_still_animation_stays_a_still(tmp_path):
     p = tmp_path / "still.gif"
     f.save(p, save_all=True, append_images=[f] * 5, loop=0)
     assert "grid" not in clean.restore(str(p))[1]
+
+
+def test_clean_measures_signs_and_judges_the_grid_it_wrote(tmp):
+    """The columns `clean` fills from the pixels in hand are the ones the three
+    stages it saves would have computed by decoding the file it wrote."""
+    import json
+    from PIL import Image as I
+    from pad import groups, pixels, variants
+    d = scratch()
+    vec_table(d, "emb_image", 4)
+    rng = np.random.default_rng(1)
+    base = rng.integers(0, 6, (40, 40, 1)) * np.array([[[40, 20, 10]]])
+    for i in range(4):
+        p = os.path.join(tmp, f"{i}.png")
+        im = I.fromarray(base.astype(np.uint8))
+        # one upscaled (a derived file is written), one left alone (noop), one
+        # recoloured copy of it (a family), one lossy
+        if i == 0:
+            im = im.resize((160, 160), I.NEAREST)
+        if i == 2:
+            im = I.fromarray(255 - np.asarray(im))
+        if i == 3:
+            p = p[:-3] + "jpg"
+            im.resize((160, 160), I.NEAREST).save(p, quality=90)
+        else:
+            im.save(p)
+        add(d, p, id=i + 1)
+    d.commit()
+    list(clean.run(d, root=os.path.join(tmp, "derived")))
+    for r in d.execute("SELECT id, clean_path, pix_sha, shape_sha, sheet,"
+                       " measured_at FROM images").fetchall():
+        assert r["measured_at"] is not None and r["sheet"] is not None, r
+        assert (r["pix_sha"], r["shape_sha"]) == variants.signature(r["clean_path"])[:2]
+        got = d.execute(f"SELECT {', '.join(pixels.COLS)} FROM image_stats"
+                        " WHERE image_id=?", (r["id"],)).fetchone()
+        want = pixels._job((r["id"], r["clean_path"]))[1:-1]
+        # one column is JSONB: the job hands back the text psycopg writes and
+        # the row hands back the parsed box, so the row is not one flat array.
+        for k, c in enumerate(pixels.COLS):
+            if c == "bbox":
+                assert json.loads(want[k]) == got[k], (r["id"], c, want[k], got[k])
+            elif isinstance(want[k], float):
+                assert abs(got[k] - want[k]) < 1e-9, (r["id"], c, got[k], want[k])
+            else:
+                assert got[k] == want[k], (r["id"], c, got[k], want[k])
+        a = np.asarray(I.open(r["clean_path"]).convert("RGBA"))
+        assert groups.geometry(a) == r["sheet"]
+    assert d.execute("SELECT count(*) FROM membership").fetchone()[0] == 2, \
+        "the recolour pair must be attached as `sign` would"

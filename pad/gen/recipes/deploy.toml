@@ -1,0 +1,32 @@
+# The deployed sampler (docs/generation/past-ddo.md). Change a value with --set draw.sampler.cfg=2, or copy the
+# file for an arm that is meant to stay.
+[draw]
+k = 2              # the scene LoRA's grid; it trained at 2
+quant = "int8"     # DUO trains on the int8 base, so the benched model is int8
+seeds = 1
+seed_batch = 4
+palette = "fit"    # "head" draws in the palette head's colours
+dg = ""            # discriminator guidance on the noisy state (pad.gen.dg, todo/185)
+dg_w = 1.0
+
+[draw.sampler]
+steps = 25         # 50's equal at half the time on drawn128 (SigLIP 0.813 / pixel 0.579 against 0.827 / 0.603)
+shift = 4.0
+cfg = 3.0
+style_cfg = 6.0
+cfg_t = [0.0, 1.0]
+# 0.2 left one solver step (t 0.143) after the fit, so the palette never moved; 0.5 gives five. Hour 32, fitted:
+# SigLIP -0.040 [-0.058, -0.023], pixel -0.036 [-0.088, +0.015], pixel C2ST 0.498 (TODO 180)
+t_fit = 0.5
+t_freeze = 0.1
+refine = ""
+n_colors = 16
+# reals use under 0.75 of their stated cap 26% of the time, our draws 3%: hour 12 at 0.8 / 128 against
+# 1 / 64 was pixel -0.049 [-0.081, -0.019], SigLIP -0.009 [-0.023, +0.004], cos +0.001 (past-ddo.md)
+ncol_scale = 0.8
+rich = 128
+potts = [0.006, 0.0015]
+chroma = 0.8
+lstretch = 1.0
+twin = 3
+dither_hold = ""

@@ -25,7 +25,22 @@ import os
 # could not happen under SQLite, where the default was a file path that no
 # test's `:memory:` connection shared.
 SCRATCH = os.environ.get("PAD_PG_TEST") or "postgresql://juli@/pad_test"
+LIVE = os.environ.get("PAD_PG") or "postgresql+psycopg://juli@/pad"
 os.environ["PAD_PG"] = SCRATCH.replace("postgresql://", "postgresql+psycopg://")
+# ...and no GPU, the other half of "offline", made true rather than asked of
+# each test: with a caption job holding the card, torch cannot even create a
+# context, and AdamW.step() asks the CUDA stream about graph capture even when
+# every parameter is on the CPU - so `util.device()` answering "cpu" did not
+# save test_probe_multitask. A hidden card is one torch never initialises.
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+# ...and one thread per pool. The offline suite was 535s, of which 228s was one
+# medium round and 98s five LightGBM fits on 300 rows: with the pipeline up
+# (load 20 on 20 cores) every OpenMP barrier spins waiting on a descheduled
+# sibling, 68 min of CPU for 9 of wall. Capped, the same nine files are 14s.
+# LOKY is LightGBM's half: `n_jobs=None` asks loky for the physical core count
+# and passes it explicitly, so OMP_NUM_THREADS alone left it at 118s.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("LOKY_MAX_CPU_COUNT", "1")
 
 import pytest
 
@@ -63,35 +78,46 @@ def _scratch():
 @pytest.fixture
 def store(_scratch):
     """An empty store. Every table truncated, ids restarted."""
-    conn = connect(_scratch)
-    names = [r[0] for r in conn.execute(
-        "SELECT tablename FROM pg_tables WHERE schemaname='public'"
-        " AND tablename <> 'alembic_version'")]
-    conn.execute(f"TRUNCATE {', '.join(names)} RESTART IDENTITY CASCADE")
-    conn.commit()
-    _store.drop_caches()     # or a cache outlives the rows it was built from
-    yield conn
-    conn.close()
+    # through `scratch()`, which first terminates every other backend on the
+    # test database: a `scratch()` test leaves its connection idle in a
+    # transaction, and a bare TRUNCATE here waited on it forever - the whole
+    # suite hung 50 min at test_palette, the first `store` test after
+    # test_outliers.
+    yield _store.scratch()
 
 
 @pytest.fixture
-def db():
-    """A connection to the live store, or skip."""
+def db(monkeypatch):
+    """A connection to the live store, or skip.
+
+    And `pg.URL` pointed back at it for the test, because the views open their
+    own connections: without this `browse.*` read the scratch database - rows
+    the last offline test left behind - and the live tests passed, skipped or
+    failed by collection order."""
     import psycopg
+    monkeypatch.setattr(pg, "URL", LIVE)
+    _store.drop_caches()
     try:
-        return connect()
+        conn = connect()
     except psycopg.OperationalError as e:
         pytest.skip(f"no live store (set PAD_PG): {e}")
+    yield conn
+    conn.close()
+    _store.drop_caches()     # or the next offline test reads live answers
 
 
 @pytest.fixture
 def rows(db):
     """40 pixelgpt sprites, whose metadata records the palette they were drawn
     with. Ground truth for the clean stage, and used as nothing else."""
-    got = db.execute(
+    # pixelgpt was retired (2026-09-20) and `pad purge` took a third of its
+    # files; the row and its meta stay, so the ground truth is whichever
+    # files are still on disk.
+    got = [r for r in db.execute(
         "SELECT i.path, s.meta, i.pixel_scale FROM images i"
         " JOIN image_side s ON s.image_id = i.id WHERE i.source='pixelgpt'"
-        " AND s.meta IS NOT NULL ORDER BY i.id LIMIT 40").fetchall()
+        " AND s.meta IS NOT NULL ORDER BY i.id LIMIT 400")
+        if os.path.exists(r["path"])][:40]
     if not got:
         pytest.skip("no pixelgpt rows in the store")
     return got
@@ -99,7 +125,7 @@ def rows(db):
 
 def pytest_collection_modifyitems(items):
     """Anything asking for the live corpus is marked `store` automatically, so
-    `pytest -m \'not store\'` is the offline suite and no test file has to
+    a bare `pytest` (pyproject's addopts) is the offline suite and no test file has to
     remember to say so. `store` the *fixture* is a scratch database and is
     deliberately not in this set - it needs no corpus."""
     for item in items:

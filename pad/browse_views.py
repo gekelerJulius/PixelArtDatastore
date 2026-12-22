@@ -4,27 +4,52 @@ Nothing here writes except through `rej_button`, which every view shares.
 `browse.py` is the server and the module docstring.
 """
 import io
-import json
 import urllib.parse
-from functools import lru_cache
 
 from PIL import Image
 import numpy as np
 
 from . import db as dbmod
+from . import palettes
 from . import outliers as out
 from .align import GATE
 
-from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_LABELS, ar, check,
-        clear_btn, complete_ids, corpus_ref, e, empty, hot_axes, imgsize, pagerbar, q,
-        rej_button, scoped, scoped_list, scoring, sel, shell, srcs_list,
+from .browse_util import (HIDDEN, MANUAL, META_FIRST, PAGE, SCOPES, SORTS, SORT_LABELS,
+        clear_btn, complete_ids, corpus_ref, e, empty, hot_axes, pagerbar, q,
+        rej_button, rst_button, scoped, scoped_list, scoring, sel, shell, srcs_list,
         swatches)
+
+
+SEM = 2000
+
+
+def palettes_list():
+    """The published palette dropdown, off `pad/palettes.py`'s slugs.
+
+    Thirteen hardcoded lists, so no query: the source dropdown is a materialized
+    view because `images.source` has 35 values that grow, and these never do.
+    """
+    return [("", "any palette")] + [(k, k) for k in palettes.PALETTES]
+
+# the checkboxes behind "More filters", each with the one line that says what
+# it does: the bar used to hold six of them labelled "has facets" and "was
+# cleaned", explained only in a hover a phone never shows.
+MORE = {
+    "done": ("Fully processed", "every pipeline stage has run on it"),
+    "style": ("Described", "style, colour and object facets are filled in"),
+    "clean": ("Repaired", "the pipeline rewrote the file - restored its pixel grid or cut JPEG noise"),
+    "onebit": ("1-bit dithered", "only black and white, shaded with dither patterns"),
+    "rejectlike": ("Looks like a reject", "close to images someone already rejected, closest first"),
+    "ungrounded": ("Caption mismatch", "no caption describes the picture well, worst first"),
+}
 
 
 def search(args):
     """Rows plus the total, for the filter bar. LIKE, not FTS: a debug tool that
     scans 400k rows in a second doesn't need an index to maintain."""
-    where, p = ["true"], []
+    # retirement is a `state` now, not a move to `rejects`: without this the
+    # grid served 5.08M retired rows beside 6.19M live ones.
+    where, p = ["state = 'live'"], []
     if args.get("src"):
         where.append("source = ?"); p.append(args["src"][0])
     if args.get("style"):
@@ -37,6 +62,15 @@ def search(args):
     if args.get("rejectlike"):
         where.append("id IN (SELECT image_id FROM image_facts"
                      " WHERE attr = 'reject_like')")
+    # tagged by probes/onebit.py: stats.dither scores every 1-bit image 0
+    if args.get("onebit"):
+        where.append("id IN (SELECT image_id FROM image_facts WHERE attr = 'onebit')")
+    # tagged by pad/palette.py: the published palette >= 90% of the image's
+    # colours sit inside (entry 58). `value` is the palette slug.
+    if args.get("palette"):
+        where.append("id IN (SELECT image_id FROM image_facts"
+                     " WHERE attr = 'palette' AND value = ?)")
+        p.append(args["palette"][0])
     if args.get("done"):
         ids = complete_ids()
         where.append(f"id IN ({','.join(map(str, ids)) or 'NULL'})")
@@ -60,7 +94,20 @@ def search(args):
                      " AND id NOT IN (SELECT image_id FROM align"
                      f" WHERE cos >= {GATE})")
     term = (args.get("q") or [""])[0].strip()
-    if term:
+    rank = None
+    # by meaning unless asked for text: a typed noun is a question about the
+    # picture, and the text match is what found "robot" in 153,571 captions.
+    if term and (args.get("match") or [""])[0] != "text":
+        # the substring match below finds "robot" in 153,571 captions that
+        # mention one in passing; this ranks the image vectors against the
+        # phrase (`embed.search`, pixel_nouns' text tower). The nearest SEM
+        # only, then the other filters: past that the HNSW walk is the cost.
+        # ponytail: a fixed top-k, so a narrow filter can empty it.
+        from . import embed
+        hits = [r[0] for r in embed.search(dbmod.connect(), term, SEM)]
+        where.append(f"id IN ({','.join(map(str, hits)) or 'NULL'})")
+        rank = f"array_position(ARRAY[{','.join(map(str, hits)) or 'NULL'}]::bigint[], id)"
+    elif term:
         # the text fields of meta, never the whole blob: see SCOPES above. The
         # blob LIKE prefilter is gone with it - `meta` is jsonb, so `->>` is a
         # key lookup rather than a parse of the whole document, and the LIKE it
@@ -78,14 +125,15 @@ def search(args):
         # with id-lists gives the planner nothing to bitmap together. As a
         # union each branch is its own Bitmap Index Scan and the outer query is
         # an id lookup: **0.26s** for the identical 32,344 rows
-        # (docs/measured/bookkeeping.md § 14eh).
+        # (docs/measured/bookkeeping.md § 14ft).
         #
         # the facets moved to image_facts, so what was two column LIKEs is one
         # lookup over the values the pivot reads.
         where.append(f"id IN ("
                      f" SELECT image_id FROM image_facts"
                      f"  WHERE attr IN ('style', 'objects') AND value LIKE {a}"
-                     f" UNION ALL SELECT id FROM images WHERE path LIKE {a}"
+                     # the state predicate is what lets `idx_path_trgm_live` serve it
+                     f" UNION ALL SELECT id FROM images WHERE state = 'live' AND path LIKE {a}"
                      f" UNION ALL SELECT image_id FROM image_side"
                      f"  WHERE meta->>'title' LIKE {a}"
                      f"     OR meta->>'description' LIKE {a}"
@@ -95,7 +143,10 @@ def search(args):
     w = " AND ".join(where)
     page = int((args.get("p") or ["0"])[0])
     n = q(f"SELECT count(*) FROM images WHERE {w}", p)[0][0]
-    order = ("(SELECT max(cos) FROM align a WHERE a.image_id = images.id) ASC"
+    # relevance only while no other order was picked: the 2,000 nearest
+    # sorted by colours is a question too.
+    order = (rank if rank and not sort else
+             "(SELECT max(cos) FROM align a WHERE a.image_id = images.id) ASC"
              if ungrounded else
              "(SELECT conf FROM image_facts p WHERE p.image_id = images.id"
              " AND p.attr = 'reject_like') DESC"
@@ -107,46 +158,63 @@ def search(args):
 
 def index(args):
     rows, n, page, term = search(args)
+    sort = (args.get("sort") or [""])[0]
     cells = "".join(
-        f'<div class="cell"{ar(r["width"], r["height"])}>'
-        f'<a href="/i/{r["id"]}" target="_blank">'
-        f'<img loading="lazy" src="/t/{r["id"]}"></a><div class="ov">'
+        f'<div class="cell"><a href="/i/{r["id"]}" target="_blank">'
+        f'<img loading="lazy" src="/t/{r["id"]}"><div class="ov">'
         f'<div class="meta" title="{e(r["source"])}"><span>{r["width"]}x'
-        f'{r["height"]} {r["n_colors"]}c</span>{rej_button(r["id"])}</div></div></div>'
+        f'{r["height"]} {r["n_colors"]}c</span></div></div></a>'
+        f'{rej_button(r["id"])}</div>'
         for r in rows)
-    more = (page + 1) * PAGE < n
+    more_pages = (page + 1) * PAGE < n
 
-    # active scoped filters ride along as hidden inputs, or the free-text box
-    # would drop them on submit; the chip's link is how you take one off again
-    def chip(k, label):
+    sem = bool(term) and (args.get("match") or [""])[0] != "text"
+    # every active filter is a chip that takes itself off; the hidden inputs
+    # carry the SCOPES ones, which have no control in the bar to keep them
+    def off(k):
         rest = urllib.parse.urlencode({a: v[0] for a, v in args.items()
                                        if a not in (k, "p")})
-        return (f'<input type="hidden" name="{k}" value="{e(args[k][0])}">'
-                f'<a class="chip" href="/images?{rest}">{label}: {e(args[k][0])}'
-                " &times;</a>")
+        return f"/images?{rest}"
 
-    chips = "".join(chip(k, lab) for k, (lab, _) in SCOPES.items() if args.get(k))
-    bar = f"""<form class="filters">
-<input type="search" name="q" value="{e(term)}"
-       placeholder="search captions, titles, objects">{chips}
+    on = [(k, f"{lab}: {args[k][0]}") for k, (lab, _) in SCOPES.items() if args.get(k)]
+    hidden = "".join(f'<input type="hidden" name="{k}" value="{e(args[k][0])}">'
+                     for k, _ in on)
+    if args.get("src"):
+        on.append(("src", f"source: {args['src'][0]}"))
+    if args.get("palette"):
+        on.append(("palette", f"palette: {args['palette'][0]}"))
+    on += [(k, lab) for k, (lab, _) in MORE.items() if args.get(k)]
+    chips = "".join(f'<a class="chip" href="{off(k)}" title="remove this filter">'
+                    f"{e(lab)} &times;</a>" for k, lab in on)
+    more = "".join(f'<label class="opt"><input type="checkbox" name="{k}" value="1"'
+                   f'{" checked" if args.get(k) else ""}><span><b>{e(lab)}</b>'
+                   f'<small>{e(why)}</small></span></label>'
+                   for k, (lab, why) in MORE.items())
+    n_more = sum(bool(args.get(k)) for k in MORE)
+    match = (args.get("match") or [""])[0]
+    radio = "".join(f'<label><input type="radio" name="match" value="{v}"'
+                    f'{" checked" if match == v else ""}>{lab}</label>'
+                    for v, lab in (("", "the picture"), ("text", "caption &amp; title text")))
+    sorts = [("", "best match" if sem else "newest first")] + SORT_LABELS[1:]
+    what = "best matches" if sem else "images"
+    bar = f"""<form class="filters search">
+<div class="qrow"><input type="search" name="q" value="{e(term)}" autofocus
+  placeholder="Describe what you want - a knight with a sword, a cat girl, a forest at night"
+  aria-label="search"><button class="btn primary">Search</button></div>
+<div class="seg match" role="radiogroup" aria-label="search in"><span class="sub">search</span>{radio}</div>
+{sel("sort", sorts, sort, "order")}
 {sel("src", srcs_list(), (args.get("src") or [""])[0], "source")}
-{sel("sort", SORT_LABELS, (args.get("sort") or [""])[0], "order")}
-{check("style", "has facets", args, "attrs has run on it")}
-{check("clean", "was cleaned", args, "the pipeline rewrote the file")}
-{check("rejectlike", "like a reject", args,
-       "closest first to something a person already rejected")}
-<a class="chip" href="/label?q=rejectlike"
-   title="one at a time: keep or reject, with the reject it resembles beside it"
-   >walk it as a deck &rsaquo;</a>
-{check("done", "fully processed", args,
-       "every pipeline stage done, except the sampled joycaption pass")}
-<button class="btn">apply</button>
-{clear_btn("/images", args)}
-<span class="sp"></span>
-<span class="count">{n:,}</span> <span class="sub">images</span>
-{pagerbar("/images", args, page, more)}</form>"""
+{sel("palette", palettes_list(), (args.get("palette") or [""])[0], "palette")}
+<details class="more"{" open" if n_more else ""}><summary>More filters{f" ({n_more})" if n_more else ""}</summary>
+<div class="opts">{more}</div>
+<p class="sub">Reviewing look-alikes one at a time is quicker as a deck:
+<a href="/label?q=rejectlike">walk the look-alikes &rsaquo;</a></p></details>
+{hidden}
+<div class="status"><span><span class="count">{n:,}</span> <span class="sub">{what}</span></span>
+{chips}{clear_btn("/images", args)}<span class="sp"></span>
+{pagerbar("/images", args, page, more_pages)}</div></form>"""
     body = (f'<div class="grid">{cells}</div>' if cells else
-            empty("Nothing matches these filters."))
+            empty("Nothing matches. Remove a filter, or search the caption text instead."))
     return shell("pad browse", "/images", bar + body, args)
 
 
@@ -187,10 +255,10 @@ def rejects(args):
     by = reject_kinds()
     kinds = [("", "every reason")] + [(r[0], f"{r[0]} ({r[1]:,})") for r in by]
     cells = "".join(
-        f'<div class="cell"{ar(*imgsize(r["path"]))}><img loading="lazy"'
+        f'<div class="cell"><a><img loading="lazy"'
         f' src="/r?path={urllib.parse.quote(r["path"])}"><div class="ov">'
         f'<div class="meta" title="{e(r["path"])}"><span>{e(r["reason"])[:40]}'
-        "</span></div></div></div>" for r in rows)
+        f'</span></div></div></a>{rst_button(r["id"])}</div>' for r in rows)
     bar = f"""<form class="filters">
 {sel("reason", kinds, reason, "rejected because")}
 <button class="btn">apply</button>
@@ -256,14 +324,24 @@ def detail(id_):
                                  if cos.get(c["model"]) is not None else ""),
               f'<pre>{e(c["text"])}</pre>') for c in caps] or \
             [("captions", "<i>none yet</i>")]
+    # what a family member is read with instead of a merge of its own
+    # (variants.captions, entry 17) - shown so it can be read against the image
+    from . import variants
+    fam = variants.captions(dbmod.connect(), [id_]).get(id_)
+    if fam is not None:
+        rows.append(("family text", f"<pre>{e(fam)}</pre>"))
     # author and family are SCOPES keys, so they are the filter rather than a
     # string to copy into the search box - which is also the only way either
-    # scope is reachable at all (test_browse_reachable.py)
+    # scope is reachable at all (test_browse_reachable.py). The author link is
+    # the resolved key (`image_author`), beside the uploader string in
+    # meta.author it was resolved from: the two differ on a repost or a merge.
+    for au in q("SELECT author, kind, source FROM image_author WHERE image_id=?", (id_,)):
+        rows.append(("author", f'{scoped("author", au["author"])} &middot;'
+                               f' {e(au["kind"])}, from {e(au["source"])}'))
     for k in keys:
         v = meta[k]
         v = ", ".join(map(str, v)) if isinstance(v, list) else v
-        v = (scoped("author", v) if k == "author" else
-             scoped("fam", v) if k == "family" else
+        v = (scoped("fam", v) if k == "family" else
              f'<a href="{e(v)}" target="_blank">{e(v)}</a>' if str(v).startswith("http")
              else f"<pre>{e(v)}</pre>")
         rows.append((f"meta.{k}", v))
@@ -498,12 +576,12 @@ def dupe_calibration():
         n = db.execute("SELECT count(*) FROM dupe_edges WHERE cos >= ?", (pick,)
                        ).fetchone()[0]
         note = (f"The lowest cut-off still holding 0.95 precision is "
-                f"<b>{pick:.3f}</b>, against <b>{dupmod.VETO}</b> in force. "
+                f"<b>{pick:.3f}</b>, against <b>{dupmod.cut(db)}</b> in force. "
                 f"{n:,} pairs sit at or above it. Lower is better as long as the "
                 "precision holds - every step up costs real duplicates, which is "
-                "the last column. Changing it is an edit to <code>dupes.VETO</code> "
-                "and a <code>pad dupes --apply</code> run, deliberately: nothing "
-                "here retires anything.")
+                "the last column. The cut that holds suspects back is set on "
+                "<a href=\"/pairs?draw=groups\">/pairs groups</a>, and nothing "
+                "there or here retires anything.")
     return {"rows": rows, "judged": judged, "note": note}
 
 

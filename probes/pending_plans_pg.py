@@ -7,7 +7,7 @@ scan at 60M rows, so the plan is the durable half of the measurement and the
 clock is the one that gets quoted. Buffers is the third because it is the half
 that moves first: the four gated stages passed the clock at 27ms while reading
 25,895 buffers for 64 rows, because the index matched the stage's own predicate
-and the gate was a filter re-read off the heap per row (§ 14dz, § 14eh).
+and the gate was a filter re-read off the heap per row (§ 14dz, § 14ft).
 
     PYTHONPATH=. .venv/bin/python -m probes.pending_plans_pg
 """
@@ -18,11 +18,11 @@ import sqlalchemy as sa
 
 from pad import pg
 
-# the live constants, not a copy: pending()'s gate is (medium.GATE, suspects.PASS)
+# the live constant, not a copy: pending()'s gate is medium.GATE
 # and a stale literal here measures a predicate the pipeline does not run.
-from pad import medium, suspects
+from pad import medium
 
-GATE = (medium.GATE, suspects.PASS)
+GATE = medium.GATE
 
 bad = []
 with pg.engine().connect() as c:

@@ -5,7 +5,8 @@ pgvector on `/dev/nvme0n1p1`, every module reads it, and § 8's stage changes
 landed in the same pass. It supersedes TODO entries 70, 71, 72 and 41, which
 are the four symptoms it was the treatment for.
 
-**One design section is one file under [redesign/](redesign/).** The numbers are cited from the code and from `docs/measured/`, so they are permanent.
+**One design section is one file under [redesign/](redesign/).** The numbers are cited from the code and from
+`docs/measured/`, so they are permanent.
 
 The SQLite file is untouched at `<store>/library.db` and is the rollback until
 it is deleted deliberately. Nothing writes it. `backup-db.sh` dumps Postgres
@@ -24,7 +25,8 @@ float.
 
 What was done, in order: `setup-postgres.sh` (root, once); `pad/pg.py` (the
 schema and every pending predicate over it); `pad/etl.py` + `pad etl` (the
-one-shot load, resumable and verified); `alembic/` (baseline `0001`, plus
+one-shot load, resumable and verified; deleted 2026-09-28 once the load was
+settled - `git show daefd0c:pad/etl.py`); `alembic/` (baseline `0001`, plus
 `0002` for a defect the day-3 pass found); `probes/pca_gate.py` (the gate that
 failed, § 6), `probes/retired_ids.py` (the id recovery below) and
 `probes/hnsw_recall.py` (what `ef_search` has to be, § 6).

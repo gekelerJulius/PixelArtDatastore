@@ -9,15 +9,16 @@ import collections
 import io
 import itertools
 import json
-import time
+import os
 import urllib.parse
 
 from PIL import Image
 import numpy as np
 
 from . import db as dbmod
-from . import pg, variants
+from . import answers, pg, util, variants
 from .groups import MIN_STRONG_CELLS as CUT_WEAK
+from .db import utcnow
 
 from .browse_util import e, q, reject_image, shell, writer
 
@@ -62,7 +63,7 @@ def pair_queue(draw="boundary"):
     # reached the clean stage, and comparing a repaired native-grid PNG against
     # a raw upload reports "different canvas" for every pair. Like for like, or
     # the exact test answers a question nobody asked.
-    gone = [{"side": "retired", "a": r[1], "b": None, "apath": r[2],
+    gone = [{"side": "retired", "a": r[1], "b": None, "rid": r[3], "apath": r[2],
              "bpath": r[0], "cos": None, "raw": True}
             # round-robin over the keeper, not straight down the hash order:
             # one keeper can have 34 duplicates, and they came out consecutive,
@@ -73,12 +74,13 @@ def pair_queue(draw="boundary"):
             for r in q("WITH p AS (SELECT a.path, k.id, k.path ipath,"
                        "   ROW_NUMBER() OVER (PARTITION BY k.id"
                        "     ORDER BY a.path) rn,"
-                       "   (k.id * 2654435761) % 1000003 h"
+                       f"   {pg.draw('k.id')} h"
+                       "   , a.id rid"
                        "  FROM dupe_edges e JOIN images a ON a.id = e.a_id"
                        "  JOIN images k ON k.id = e.b_id"
                        "  WHERE e.origin IN ('dedupe', 'apply')"
                        "    AND a.state <> 'live')"
-                       " SELECT path, id, ipath FROM p ORDER BY rn, h LIMIT ?",
+                       " SELECT path, id, ipath, rid FROM p ORDER BY rn, h LIMIT ?",
                        (PAIR_N,))]
     # interleaved, not concatenated: a session that only ever reaches the top of
     # one list measures one side of the boundary and calls it the boundary.
@@ -97,14 +99,14 @@ def uniform_retirements():
     process's, not the corpus's. Multiplying the id by a large odd constant is
     the same trick `/label` and `/cuts` already draw with.
     """
-    return [{"side": "retired", "a": r[1], "b": None, "apath": r[2],
+    return [{"side": "retired", "a": r[1], "b": None, "rid": r[3], "apath": r[2],
              "bpath": r[0], "cos": None, "raw": True}
-            for r in q("SELECT a.path, k.id, k.path FROM dupe_edges e"
+            for r in q("SELECT a.path, k.id, k.path, a.id FROM dupe_edges e"
                        " JOIN images a ON a.id = e.a_id"
                        " JOIN images k ON k.id = e.b_id"
                        " WHERE e.origin IN ('dedupe', 'apply')"
                        "   AND a.state <> 'live'"
-                       " ORDER BY (e.a_id * 2654435761) % 1000003 LIMIT ?",
+                       f" ORDER BY {pg.draw('e.a_id')} LIMIT ?",
                        (PAIR_N,))]
 
 
@@ -116,20 +118,17 @@ def pair_audit(draw="uniform"):
     end - 9 different sprites in 83 is a rate whose top end decides whether
     `pad restore --relation` is a fix or an over-reaction.
     """
-    from scipy.stats import binomtest
-
     from . import dupes as dupmod
 
-    keys = {tuple(sorted((it["apath"], it["bpath"])))
-            for it in pair_queue(draw) if it["side"] == "retired"}
+    keys = {pair_key(it) for it in pair_queue(draw) if it["side"] == "retired"}
     got = collections.Counter(
         k for key, k in dupmod.judged(dbmod.connect()).items() if key in keys)
     n = sum(got[k] for k in dupmod.KINDS)
     if not n:
         return {"n": 0, "draw": draw}
     def ci(k):
-        lo, hi = binomtest(k, n).proportion_ci()
-        return {"k": k, "rate": k / n, "lo": float(lo), "hi": float(hi)}
+        lo, hi = util.ci(k, n)
+        return {"k": k, "rate": k / n, "lo": lo, "hi": hi}
     return {"n": n, "draw": draw, "notcopy": ci(n - got["copy"]),
             "notdupe": ci(got["frame"] + got["different"]),
             "counts": {k: got[k] for k in dupmod.KINDS}}
@@ -154,15 +153,195 @@ def pair_items(n=8, skip=(), draw="boundary"):
         (ids,))} if ids else set()
     out = []
     for it in queue:
-        key = tuple(sorted((it["apath"], it["bpath"])))
-        if key in done or key in skip or len(out) >= n:
+        key = pair_key(it)
+        if key in done or "|".join(map(str, key)) in skip or len(out) >= n:
             continue
         if any(i not in live for i in (it["a"], it["b"]) if i):
             continue
         kind, dpix, dalpha = variants.relation(it["apath"], it["bpath"])
         out.append({**it, "auto": kind, "dpix": dpix, "dalpha": dalpha,
-                    "key": "|".join(key)})
+                    "key": "|".join(map(str, key))})
+    return _mix_pairs(db, out, skip)
+
+
+def _mix_pairs(db, items, skip):
+    """Blind re-asks of judged pairs at SHARE of the page (entry 100), as
+    `browse_label._mix` does per deck. Not a pair the exact test proved a copy
+    or recolour: that answer is settled by the pixels, not by a person."""
+    import random
+
+    k = sum(random.random() < answers.SHARE for _ in items)
+    if not k:
+        return items
+    have = {it["key"] for it in items} | set(skip)
+    rows = db.execute(
+        "SELECT a.image_id, a.other_id, ia.state = 'live', ib.state = 'live',"
+        "  coalesce(ia.clean_path, ia.path), ia.path, coalesce(ib.clean_path, ib.path),"
+        "  ib.path, max(e.cos) FROM answers a"
+        " JOIN images ia ON ia.id = a.image_id JOIN images ib ON ib.id = a.other_id"
+        " LEFT JOIN pair_verdicts v ON v.a_id = a.image_id AND v.b_id = a.other_id"
+        " LEFT JOIN dupe_edges e ON (e.a_id, e.b_id) IN ((a.image_id, a.other_id),"
+        "                                                (a.other_id, a.image_id))"
+        " WHERE a.task = 'pair' AND v.auto IS DISTINCT FROM 'copy'"
+        "   AND v.auto IS DISTINCT FROM 'recolour'"
+        " GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 HAVING max(a.at) < ?"
+        " ORDER BY random() LIMIT ?",
+        (utcnow() - answers.AGE, 8 * k)).fetchall()
+    out = list(items)
+    for a, b, alive, blive, ca, pa, cb, pb, cos in rows:
+        if f"{a}|{b}" in have:
+            continue
+        # dressed as the card it would be today: both sides' cleaned files, or
+        # for a retired side both originals, as `pair_queue` compares them
+        it = {"side": "kept", "a": a, "b": b, "apath": ca, "bpath": cb, "cos": cos}
+        if not (alive and blive):
+            (k, kp), (g, gp) = ((a, pa), (b, pb)) if alive else ((b, pb), (a, pa))
+            it = {"side": "retired", "a": k, "b": None, "rid": g,
+                  "apath": kp, "bpath": gp, "cos": None, "raw": True}
+        if not (os.path.exists(it["apath"]) and os.path.exists(it["bpath"])):
+            continue
+        kind, dpix, dalpha = variants.relation(it["apath"], it["bpath"])
+        out.insert(random.randrange(len(out) + 1),
+                   {**it, "auto": kind, "dpix": dpix, "dalpha": dalpha, "key": f"{a}|{b}"})
+        if len(out) - len(items) == k:
+            break
     return out
+
+
+# Entry 16 part 2: one suspect *group* a card instead of one pair. A star -
+# an image and every live suspect still held against it - and not the
+# connected component, because the largest component is
+# 77,637 images chained one near-copy at a time, and no screen shows that.
+# No star reaches 100 (§ 14gy: 13 of 502,291 hold 25-99, 399,233 hold one);
+# GROUP_N of it shows, and the rest comes
+# back as the next card once these have answers.
+GROUP_N = 24
+
+
+@lru_cache(maxsize=1)
+def group_seeds():
+    """Every image something is still suspected of copying, in a fixed
+    permutation (the `/label` trick), so a session's sample is the corpus's."""
+    from . import dupes as dupmod
+    return [r[0] for r in q(
+        f"SELECT DISTINCT e.b_id, {pg.draw('e.b_id')} FROM dupe_edges e"
+        " JOIN images a ON a.id = e.a_id JOIN images b ON b.id = e.b_id"
+        " WHERE a.state = 'live' AND b.state = 'live'"
+        f"   AND (e.cos IS NULL OR e.cos >= {dupmod.CUT}) ORDER BY 2 LIMIT ?", (PAIR_N,))]
+
+
+def group_items(n=2, skip=()):
+    """The next `n` stars: a seed and its live, unjudged suspects, each member
+    with what the exact test proves about it against the seed."""
+    from . import dupes as dupmod
+
+    db = dbmod.connect()
+    out = []
+    for seed in group_seeds():
+        if str(seed) in skip or len(out) >= n:
+            continue
+        rows = db.execute(
+            "SELECT e.a_id, coalesce(a.clean_path, a.path), coalesce(b.clean_path, b.path),"
+            "  max(e.cos) FROM dupe_edges e JOIN images a ON a.id = e.a_id"
+            " JOIN images b ON b.id = e.b_id"
+            " WHERE e.b_id = ? AND a.state = 'live' AND b.state = 'live'"
+            f"  AND (e.cos IS NULL OR e.cos >= {dupmod.CUT})"
+            "  AND NOT EXISTS (SELECT 1 FROM pair_verdicts v"
+            "    WHERE v.a_id = least(e.a_id, e.b_id) AND v.b_id = greatest(e.a_id, e.b_id))"
+            " GROUP BY 1, 2, 3 ORDER BY max(e.cos) DESC NULLS LAST, 1 LIMIT ?",
+            (seed, GROUP_N)).fetchall()
+        if not rows:
+            continue
+        members = [{"id": m, "src": f"/f/{m}?clean=1", "cos": c,
+                    "auto": variants.relation(sp, mp)[0]} for m, mp, sp, c in rows]
+        out.append({"key": str(seed), "seed": seed, "src": f"/f/{seed}?clean=1",
+                    "members": members})
+    return out
+
+
+def group_save(d):
+    """A person's answer to one star: the members they tapped are a different
+    image, the rest are the seed's drawing.
+
+    Untapped is a `frame` unless the exact test proved more: a proved copy or
+    recolour keeps its proof as the verdict (it stays held, and entry 17 or
+    `--apply` deals with it), and anything else the person called the same
+    drawing is a frame or pose - released from the gate to get its own
+    caption, the owner's call (2026-10-04). A copy the test cannot prove (a
+    rescale, a JPEG) lands as `frame` too; ponytail: one extra caption for it,
+    ~2.6% of suspect edges at most (entry 117), where a third tap state and a
+    tolerant test would go. The frames join one `frames`
+    group with the seed as rep, so a sequence is a membership, not N pairs.
+    """
+    from . import dupes as dupmod
+
+    seed = int(d["seed"])
+    same = []
+    with writer() as db:
+        for m in d["members"]:
+            kind = ("different" if m["odd"] else
+                    dupmod.CLAIM.get(m.get("auto")) or "frame")
+            dupmod.judge(db, seed, int(m["id"]), kind, m.get("auto"))
+            if kind == "frame":
+                same.append(int(m["id"]))
+        if same:
+            ids = [seed] + same
+            g = db.execute("SELECT g.id FROM groups g JOIN membership m ON m.group_id = g.id"
+                           " WHERE g.kind = 'frames' AND m.image_id = ANY(?) ORDER BY g.id"
+                           " LIMIT 1", (ids,)).fetchone()
+            gid = g[0] if g else db.execute(
+                "INSERT INTO groups (kind, rep) VALUES ('frames', ?) RETURNING id",
+                (seed,)).fetchone()[0]
+            # a star that bridges two sequences makes them one: fold every
+            # other `frames` group these are in into the first
+            other = [r[0] for r in db.execute(
+                "SELECT DISTINCT g.id FROM groups g JOIN membership m ON m.group_id = g.id"
+                " WHERE g.kind = 'frames' AND m.image_id = ANY(?) AND g.id <> ?",
+                (ids, gid)).fetchall()]
+            if other:
+                db.execute("INSERT INTO membership (image_id, group_id) SELECT image_id, ?"
+                           " FROM membership WHERE group_id = ANY(?) ON CONFLICT DO NOTHING",
+                           (gid, other))
+                db.execute("DELETE FROM membership WHERE group_id = ANY(?)", (other,))
+                db.execute("DELETE FROM groups WHERE id = ANY(?)", (other,))
+            db.executemany("INSERT INTO membership (image_id, group_id) VALUES (?, ?)"
+                           " ON CONFLICT DO NOTHING", [(i, gid) for i in ids])
+            db.commit()
+    return True
+
+
+def group_stats():
+    """The cut ladder as a person picks from it: per cut, how many edges it
+    holds and, of the judged pairs it holds, how many a person called the same
+    image (copy or recolour) - the rest it holds back from the captioners for
+    nothing. With the exact lower bound, as everywhere on this page."""
+    from . import dupes as dupmod
+
+    db = dbmod.connect()
+    rows = db.execute(
+        "SELECT max(e.cos), v.kind FROM pair_verdicts v JOIN dupe_edges e"
+        "  ON (e.a_id, e.b_id) IN ((v.a_id, v.b_id), (v.b_id, v.a_id))"
+        " WHERE e.cos IS NOT NULL GROUP BY v.a_id, v.b_id, v.kind").fetchall()
+    held = dict(db.execute(
+        "SELECT c, (SELECT count(*) FROM dupe_edges WHERE cos >= c)"
+        " FROM unnest(?::float8[]) c", (list(dupmod.CUTS),)).fetchall())
+    ladder = []
+    for c in dupmod.CUTS:
+        at = [k for cos, k in rows if cos >= c]
+        k = sum(x in ("copy", "recolour") for x in at)
+        lo, hi = util.ci(k, len(at)) if at else (None, None)
+        ladder.append({"cut": c, "edges": held[c], "n": len(at), "same": k,
+                       "lo": lo, "hi": hi})
+    return {"cut": dupmod.cut(db), "ladder": ladder,
+            "groups": db.execute("SELECT count(*) FROM groups WHERE kind = 'frames'"
+                                 ).fetchone()[0]}
+
+
+def pair_key(it):
+    """(a_id, b_id) sorted, as `dupes.judged` keys a verdict. It was the two
+    paths, which `judge`'s int() refused, so no pair was saved after
+    2026-09-17; a retired side shows by path but keys by its kept id."""
+    return tuple(sorted((it["a"], it["b"] if it["b"] is not None else it["rid"])))
 
 
 def pair_src(it, side):
@@ -181,6 +360,13 @@ def pair_src(it, side):
 def pair_save(d):
     from . import dupes as dupmod
 
+    if d.get("draw") == "groups":
+        if d.get("kind") == "cut":
+            with writer() as db:
+                dupmod.set_cut(db, float(d["cut"]))
+            group_seeds.cache_clear()
+            return True
+        return group_save(d)
     a, b = d["key"].split("|")
     if d["kind"] == "reject":
         # deliberately writes no pair_verdicts row: that matrix scores what
@@ -217,6 +403,45 @@ def pair_stats():
 
 
 
+# "Did one artist draw both?" (entry 109), a /label deck (`multi_items`). The
+# deck is a file a probe dealt, and it carries ids only: whether a pair is one
+# author, two, or a proposed merge is looked up when the answers are scored,
+# so the card cannot leak it.
+HAND_FILE = "author_hand/deck.json"     # written by probes/author_hand.py deck
+
+
+def pair_draw(args):
+    d = (args.get("draw") or [""])[0]
+    # `hand` is not a draw here any more; browse.py redirects it to /label
+    return d if d in ("uniform", "hand", "groups") else "boundary"
+
+
+def hand_deck():
+    path = dbmod.STORE / HAND_FILE
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def hand_items(n=8, skip=()):
+    done = {(r[0], r[1]) for r in q("SELECT image_id, other_id FROM answers WHERE task = 'hand'")}
+    out = []
+    for c in hand_deck():
+        key = f"{c['a']}|{c['b']}"
+        if (c["a"], c["b"]) in done or key in skip:
+            continue
+        out.append({"a": c["a"], "b": c["b"], "key": key, "note": "did one artist draw both?",
+                    "more_a": [f"/f/{i}?clean=1" for i in c.get("more_a", ())],
+                    "more_b": [f"/f/{i}?clean=1" for i in c.get("more_b", ())]})
+        if len(out) >= n:
+            break
+    return out
+
+
+def hand_stats():
+    got = dict(q("SELECT value, count(*) FROM answers WHERE task = 'hand' AND NOT reask"
+                 " GROUP BY 1"))
+    return {"hand": got, "n": sum(got.values()), "total": len(hand_deck())}
+
+
 # One row, four relations, and the key that fires each. The order is the order
 # they cost the corpus: a copy is the only one that is surplus, and `different`
 # is a pair the detector should not have proposed at all.
@@ -231,20 +456,26 @@ PAIR_ACTIONS = [
 def pairs_view(args):
 
     btns = "".join(
-        f'<button data-kind="{k}" class="big"><b>{k}</b>'
+        f'<button data-kind="{k}" data-k="{key}" class="big"><b>{k}</b>'
         f"<small>{e(face)} &middot; {key}</small></button>"
         for k, key, face, _ in PAIR_ACTIONS)
-    draw = "uniform" if (args.get("draw") or [""])[0] == "uniform" else "boundary"
+    draw = pair_draw(args)
     # the switch, not a url to know about: `?draw=` fails
     # tests/test_browse_reachable.py without it, which is the rule
     queues = "".join(
         f'<a href="{u}" class="{"on" if k == draw else ""}">{n}</a>'
         for k, u, n in (("boundary", "/pairs", "at the boundary"),
-                        ("uniform", "/pairs?draw=uniform", "audit: any retirement")))
+                        ("uniform", "/pairs?draw=uniform", "audit: any retirement"),
+                        ("groups", "/pairs?draw=groups", "groups: odd ones out")))
     ask = (f"the {PAIR_N} strongest pairs still standing, interleaved with a "
            "sample of the ones already retired" if draw == "boundary" else
+           "an image and every suspect still held against it: tap the ones that "
+           "are a different image, keep the rest - entry 16"
+           if draw == "groups" else
            "retirements drawn evenly from the whole pass, not from the "
            "boundary - entry 16's audit")
+    if draw == "groups":
+        return shell("pad pairs", "/pairs", group_body(queues, ask), args, cls="label")
     body = f"""<div class="filters">
   <span class="f wide"><span>queue</span><span class="seg">{queues}</span></span>
   <span class="f"><span class="sub">{ask}</span></span>
@@ -254,8 +485,10 @@ def pairs_view(args):
 <div class="goal"><span id="goal" class="sub">loading&hellip;</span></div>
 <div id="pairwrap">
   <div class="pairdeck">
-    <figure><img id="ia"><figcaption class="sub">left</figcaption></figure>
-    <figure><img id="ib"><figcaption class="sub">right</figcaption></figure>
+    <figure><img id="ia"><figcaption class="sub">left</figcaption>
+      <div id="ma" class="more"></div></figure>
+    <figure><img id="ib"><figcaption class="sub">right</figcaption>
+      <div id="mb" class="more"></div></figure>
   </div>
   <div class="sub" id="meta"></div>
   <div id="auto" class="autoline"></div>
@@ -294,6 +527,33 @@ def pairs_view(args):
 </details>
 <script>const DRAW = {json.dumps(draw)};</script><script src="/static/pair.js"></script>"""
     return shell("pad pairs", "/pairs", body, args, cls="label")
+
+
+def group_body(queues, ask):
+    return f"""<div class="filters">
+  <span class="f wide"><span>queue</span><span class="seg">{queues}</span></span>
+  <span class="f"><span class="sub">{ask}</span></span>
+  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
+</div>
+<div id="pairwrap">
+  <div class="sub" id="meta"></div>
+  <div class="groupdeck" id="grid"></div>
+  <div class="actbar"><div class="row">
+    <button data-act="save" class="big"><b>save</b>
+      <small>untapped are this drawing &middot; enter</small></button>
+    <button data-act="skip">skip &middot; s</button></div></div>
+</div>
+<details open>
+  <summary>the cut: which suspects are held back</summary>
+  <p class="hint">A suspect is an edge at or above the cut that nobody has
+  called a frame or a different image; it is worked last everywhere and
+  skips the captioners. <b>same</b> is how many of the judged pairs a cut
+  holds a person called a copy or recolour - the rest it holds for nothing.
+  Raising it releases suspects by SQL alone and lowering it holds them again;
+  nothing is retired either way.</p>
+  <div class="scroll"><table class="tbl" id="ladder"></table></div>
+</details>
+<script>const DRAW = "groups";</script><script src="/static/pair.js"></script>"""
 
 
 # --------------------------------------------------------------------- /cuts
@@ -359,7 +619,7 @@ def regrid_queue():
         r, c = (int(x) for x in new.split("x"))
         out.append({"id": int(id_), "disk": disk, "grid": new, "cells": r * c,
                     "weak": min(r, c) == 1 or r * c < CUT_WEAK})
-    out.sort(key=lambda it: (it["id"] * 2654435761) % 1000003)
+    out.sort(key=lambda it: pg.draw_key(it["id"]))
     return out
 
 
@@ -386,7 +646,7 @@ def cut_queue():
                     "weak": min(r, c) == 1 or r * c < CUT_WEAK})
     # the same deterministic hash order /label draws in: straight down the csv
     # is id order, which is upload order, which is one scrape at a time.
-    out.sort(key=lambda it: (it["id"] * 2654435761) % 1000003)
+    out.sort(key=lambda it: pg.draw_key(it["id"]))
     return out
 
 
@@ -403,7 +663,10 @@ def cut_items(n=6, skip=(), mode="new"):
         if it["id"] in done or it["id"] in skip:
             continue
         row = db.execute("SELECT id, source, native_w, native_h, clean_path"
-                         " FROM images WHERE id=?", (it["id"],)).fetchone()
+                         " FROM images WHERE id=? AND state = 'live'",
+                         (it["id"],)).fetchone()
+        # a retired row stays in `images` now, file purged: a missing row no
+        # longer means retired, and without the state test it drew as a 404
         if not row or not row["clean_path"]:
             continue                  # retired or unrecleaned since the census
         # the vector lookup, not the pixels: this endpoint must not decode six
@@ -495,7 +758,7 @@ def cut_save(d):
     attr = CUT_ATTR if d.get("mode", "new") == "new" else REGRID_ATTR
     with writer() as db:
         db.execute(pg.FACT, (int(d["id"]), attr, "human", d["kind"], None,
-                             _now()))
+                             utcnow()))
         # `writer()` is closing(), not a transaction: without this the save
         # answers 200 and writes nothing.
         db.commit()
@@ -510,8 +773,6 @@ def cut_stats():
     for them. It is reported separately because a lot of it means the queue is
     asking the wrong thing.
     """
-    from scipy.stats import binomtest
-
     queue = cut_queue()
     was = {it["id"]: it["was"] for it in queue}
     rows = collections.Counter(it["was"] for it in queue)
@@ -529,12 +790,11 @@ def cut_stats():
     for g in ("suspected", "not"):
         c = got[g]
         k, n = c["sheet"], c["sheet"] + c["grid"] + c["art"]
-        # float(): scipy hands back np.float64 and json.dumps refuses it
-        lo = float(binomtest(k, n).proportion_ci()[0]) if n else None
+        lo = util.ci(k, n)[0]
         # two failure modes, two bounds. `worst` is every row a booked pass
         # gets wrong; `worst_art` only the drawings it cuts up, which is the
         # unrecoverable half and the one entry 38 is booked on.
-        art = float(binomtest(k + c["grid"], n).proportion_ci()[0]) if n else None
+        art = util.ci(k + c["grid"], n)[0]
         out.append({"was": g, "rows": rows[g], "cells": cells[g],
                     "weak": weak[g], "n": n, "k": k, "unclear": c["unclear"],
                     "bad": c["grid"], "prec": k / n if n else None, "low": lo,
@@ -554,19 +814,16 @@ def regrid_stats():
     against the whole queue: `worth` re-cuts to book, `waste` cells' worth of
     caption and vector to spend for nothing if all 388 are booked blind.
     """
-    from scipy.stats import binomtest
-
     queue = regrid_queue()
     ids = {it["id"] for it in queue}
     cells = {it["id"]: it["cells"] for it in queue}
-    got, keep_cells = collections.Counter(), 0
+    got = collections.Counter()
     for r in q("SELECT image_id, value FROM image_facts WHERE attr=?"
                " AND source='human'", (REGRID_ATTR,)):
         if r[0] in ids:
             got[r[1]] += 1
-            keep_cells += cells[r[0]] if r[1] == "keep" else 0
     k, n = got["recut"], got["recut"] + got["keep"]
-    lo = float(binomtest(k, n).proportion_ci()[0]) if n else None
+    lo = util.ci(k, n)[0]
     return {"total": len(queue), "cells": sum(cells.values()),
             "judged": n + got["unclear"], "n": n, "recut": k,
             "keep": got["keep"], "unclear": got["unclear"],
@@ -662,11 +919,201 @@ REGRID_HELP = """<p class="hint">Nothing on this page moves an image either. It
   (docs/measured/README.md &sect; 14br).</p>"""
 
 
+# TODO entry 95: is a sheet or a GIF montage described better whole or from its
+# cells? One card per item, one A/B row per model, the side dealt by the probe
+# so neither the page nor its json knows which arm is which - the key stays in
+# the deck file and `ab_save` translates. One `image_facts` row per card, its
+# value the whole card as json: the answers are read together or not at all.
+# A second deck rides the same page (todo/139): the same image under two
+# captions, where the subject judge cannot tell the prose apart (§ 14hs). A
+# deck is its `image_facts` attr, its file in the store and the page's one-line
+# question; a card's row names both arms (`a_is`, `b_is`), and the sheet deck's
+# rows, written before there was a second one, name only `a_is`.
+AB_DECKS = {
+    "sheet": ("sheet_ab", "sheet_ab/deck.json",       # probes/sheet_cells.py deck
+              "A and B are the whole image and its cells"),
+    "caption": ("caption_ab", "caption_ab/deck.json",  # probes/merge_ablate.py deck
+                "A and B are two ways of writing the caption"),
+    # todo/139 step 7: the prefix student's paragraph against its teacher's
+    "student": ("student_ab", "student_ab/deck.json",  # probes/prefix_caption.py deck
+                "A and B are two ways of writing the caption"),
+    # todo/139: Qwen3-VL-4B, 1.49x the 8B with the subject level (probes/cheap_teacher.py)
+    "teacher4b": ("teacher4b_ab", "teacher4b_ab/deck.json",  # probes/cheap_teacher.py deck
+                  "A and B are two ways of writing the caption"),
+}
+
+
+def ab_name(args):
+    d = args.get("deck") if args else None
+    d = d[0] if isinstance(d, list) else d
+    return d if d in AB_DECKS else "sheet"
+
+
+@lru_cache(maxsize=None)
+def ab_deck(deck="sheet"):
+    path = dbmod.STORE / AB_DECKS[deck][1]
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def ab_items(n=4, skip=(), deck="sheet"):
+    done = {r[0] for r in q("SELECT image_id FROM image_facts WHERE attr=?", (AB_DECKS[deck][0],))}
+    out = []
+    for c in ab_deck(deck):
+        if c["id"] in done or c["id"] in skip:
+            continue
+        out.append({"id": c["id"], "src": f"/f/{c['id']}?clean=1",
+                    "note": c.get("note") or f"{c['cells']} cells",
+                    "rows": [{"model": r["model"], "a": r["a"], "b": r["b"]}
+                             for r in c["rows"]]})
+        if len(out) >= n:
+            break
+    return out
+
+
+def ab_save(d):
+    deck = d.get("deck") if d.get("deck") in AB_DECKS else "sheet"
+    card = next(c for c in ab_deck(deck) if c["id"] == int(d["id"]))
+    val = {}
+    for r in card["rows"]:
+        got = d["rows"][r["model"]]
+        side = {"a": r["a_is"], "b": r.get("b_is") or ("cells" if r["a_is"] == "whole" else "whole")}
+        val[r["model"]] = {"pick": side.get(got["pick"], got["pick"]),
+                           f"bad_{side['a']}": int(got["bad_a"]),
+                           f"bad_{side['b']}": int(got["bad_b"])}
+    with writer() as db:
+        db.execute(pg.FACT, (card["id"], AB_DECKS[deck][0], "human", json.dumps(val), None, utcnow()))
+        db.commit()
+    return True
+
+
+def ab_rows(n, skip=(), deck="caption"):
+    """The same decks as /label's cards (owner, 2026-10-10: one place to
+    label): one card per row of a deck card, because /label takes one answer a
+    card, known by `ab:<deck>:<id>:<row>`. The made-up-subjects counts stay on
+    /ab - two number boxes are not a swipe. The gate is re-read here, not only
+    at the deal: a row retired since must not come up."""
+    attr = AB_DECKS[deck][0]
+    said = {i: json.loads(v) for i, v in q(
+        "SELECT image_id, value FROM image_facts WHERE attr = ? AND source = 'human'", (attr,))}
+    cards = ab_deck(deck)
+    ok = {r[0] for r in q(f"SELECT id FROM images WHERE id = ANY(?) AND {pg.LIVE} AND {pg.gate_sql()}",
+                          ([c["id"] for c in cards],))}
+    out = []
+    for c in cards:
+        for r in c["rows"] if c["id"] in ok else ():
+            k = f"ab:{deck}:{c['id']}:{r['model']}"
+            if r["model"] in said.get(c["id"], {}) or k in skip:
+                continue
+            out.append({"id": c["id"], "key": k, "ta": r["a"], "tb": r["b"],
+                        "imgs": [{"id": c["id"], "src": f"/f/{c['id']}?clean=1"}]})
+            if len(out) >= n:
+                return out
+    return out
+
+
+def ab_pick(key, pick=None):
+    """One /label answer (or its undo, pick=None) merged into the card's one
+    fact, in the arms' names as `ab_save` writes them."""
+    _, deck, id_, model = key.split(":", 3)
+    if pick not in ("a", "b", "tie", None):
+        raise ValueError(pick)
+    attr = AB_DECKS[deck][0]
+    r = next(r for c in ab_deck(deck) if c["id"] == int(id_) for r in c["rows"] if r["model"] == model)
+    side = {"a": r["a_is"], "b": r.get("b_is") or ("cells" if r["a_is"] == "whole" else "whole")}
+    with writer() as db:
+        old = db.execute("SELECT value FROM image_facts WHERE image_id = ? AND attr = ?"
+                         " AND source = 'human'", (int(id_), attr)).fetchone()
+        val = json.loads(old[0]) if old else {}
+        val.pop(model, None)
+        if pick:
+            val[model] = {"pick": side.get(pick, pick)}
+        if val:
+            db.execute(pg.FACT, (int(id_), attr, "human", json.dumps(val), None, utcnow()))
+        else:
+            db.execute("DELETE FROM image_facts WHERE image_id = ? AND attr = ? AND source = 'human'",
+                       (int(id_), attr))
+        db.commit()
+    return True
+
+
+def ab_left(deck):
+    """{have, target} in rows, /label's unit."""
+    said = [json.loads(v) for (v,) in q(
+        "SELECT value FROM image_facts WHERE attr = ? AND source = 'human'", (AB_DECKS[deck][0],))]
+    return {"have": sum(len(v) for v in said), "target": sum(len(c["rows"]) for c in ab_deck(deck))}
+
+
+def ab_stats(deck="sheet"):
+    return {"judged": q("SELECT count(*) FROM image_facts WHERE attr=?", (AB_DECKS[deck][0],))[0][0],
+            "total": len(ab_deck(deck))}
+
+
+def ab_view(args):
+    deck = ab_name(args)
+    cards = ab_deck(deck)
+    warn = "" if cards else (
+        f'<p class="hint">No <code>{AB_DECKS[deck][1]}</code> in the store yet.</p>')
+    rows = "".join(
+        f'<div class="abrow" data-model="{m}"><h4>{m}</h4><div class="abpair">'
+        + "".join(f'<div class="abtxt"><b>{s.upper()}</b><p data-side="{s}"></p>'
+                  f'<label>made-up subjects <input type="number" min="0" value="0"'
+                  f' data-bad="{s}"></label></div>' for s in ("a", "b"))
+        + '</div><div class="row">'
+        + "".join(f'<button data-pick="{p}">{t}</button>'
+                  for p, t in (("a", "A is better"), ("tie", "tie"), ("b", "B is better")))
+        + "</div></div>" for m in ([r["model"] for r in cards[0]["rows"]] if cards else ()))
+    body = f"""<div class="filters">
+  <span class="f"><a href="/ab?deck=sheet">sheets</a> &middot; <a href="/ab?deck=caption">captions</a></span>
+  <span class="f"><span class="sub">which text describes what is drawn better?
+    Blind: {AB_DECKS[deck][2]}, dealt at random per row.</span></span>
+  <span class="sp"></span><span id="bar" class="sub">loading&hellip;</span>
+</div>
+{warn}
+<div id="abwrap" data-deck="{deck}">
+  <div class="cutdeck"><figure><img id="img"><figcaption class="sub" id="meta">
+  </figcaption></figure></div>
+  {rows}
+  <div class="actbar"><div class="row"><button id="save" class="big yes">save &middot; enter</button>
+    <button data-act="skip">skip</button></div></div>
+</div>
+<script src="/static/ab.js"></script>"""
+    return shell("pad a/b", "/ab", body, args, cls="label")
+
+
+# TODO entry 103: which of B and C is closer in style to A? Dealt by
+# probes/style_triplets.py as `style:card` rows on A, which name the arm behind
+# each side. The page gets image urls only: an arm on the card would be a
+# hint, and the deck is how the arms are scored.
+STYLE_CARD, STYLE_ANSWER = "style:card", "style:triplet"
+
+
+def style_items(n=6, skip=()):
+    r = q("SELECT d.image_id, d.value FROM image_facts d JOIN images i ON i.id = d.image_id"
+          " WHERE d.attr = ? AND d.source = 'deal' AND i.state = 'live'"
+          "   AND NOT (d.image_id = ANY(?::bigint[])) AND NOT EXISTS (SELECT 1 FROM image_facts h"
+          "   WHERE h.image_id = d.image_id AND h.attr = ? AND h.source = 'human')"
+          " ORDER BY d.at, d.image_id LIMIT ?", (STYLE_CARD, list(skip), STYLE_ANSWER, n))
+    return [{"id": i, **{k: f"/f/{c[k] if k != 'a' else i}?clean=1" for k in "abc"}}
+            for i, c in ((i, json.loads(v)) for i, v in r)]
+
+
+def style_save(d):
+    if d["pick"] not in ("b", "c", "none"):
+        raise ValueError(d["pick"])
+    with writer() as db:
+        db.execute(pg.FACT, (int(d["id"]), STYLE_ANSWER, "human",
+                             json.dumps({"pick": d["pick"]}), None, utcnow()))
+        db.commit()
+
+
+def style_stats():
+    r = q("SELECT count(*) FILTER (WHERE attr = ?), count(*) FILTER (WHERE attr = ?)"
+          " FROM image_facts WHERE attr IN (?, ?)",
+          (STYLE_ANSWER, STYLE_CARD, STYLE_ANSWER, STYLE_CARD))[0]
+    return {"judged": r[0], "total": r[1]}
+
+
 # Ordering is always "most similar first" now. It used to flip with the method
 # and with whether a cosine floor was set, which made sense while the table
 # still held pairs above the veto - the borderline was somewhere in the middle
 # of it. `pad dupes --apply` deletes the rows of every pair it retires, so
-
-def _now():
-    import datetime
-    return datetime.datetime.now(datetime.UTC)

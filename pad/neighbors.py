@@ -19,16 +19,14 @@ Two things this must not become:
   the output is keywords, and a subject one neighbour alone names is dropped.
   QUORUM is what enforces that; without it this invents subjects exactly the
   way florence2 does, from better evidence.
-* **Not a sqlite-vec scan.** `emb_image MATCH ... AND k = 16` answers one image
-  in 1.1s warm, which is 8.8 days over this corpus - worse than the problem.
-  The whole matrix is 845k x 1152, which is 1.9 GB in fp16 and fits on the card
-  with room to spare, so it is one matmul per batch of queries instead.
+* **Not a per-image index lookup.** sqlite-vec's `MATCH ... AND k = 16` answered
+  one image in 1.1s warm, 8.8 days over the 845k corpus of the time - worse than
+  the problem. It is `dupes.topk_sim`'s streamed matmul per batch of queries.
 """
 from difflib import SequenceMatcher
 
-import numpy as np
-
-from . import dupes
+from . import dupes, pg
+from .db import utcnow
 
 # Neighbours to look at, and how many of them must independently support a
 # keyword before it is kept. 16/3 on the four images that prompted this: the
@@ -68,7 +66,6 @@ def flagged(db, limit=None):
     stays a HAVING over `align`, because "every source below the cut" is a
     statement about a set of rows and not about one column.
     """
-    from . import pg
     from .align import GATE
 
     return [r[0] for r in db.execute(
@@ -80,50 +77,28 @@ def flagged(db, limit=None):
         + (f" LIMIT {int(limit)}" if limit else ""))]
 
 
-def matrix(db, device=None):
-    """(ids, NxD tensor) of every stored image vector, on the best device.
-
-    `dupes.vectors` is the identical load and already honours PAD_DEVICE and
-    falls back to the CPU when a caption job has the card; this had its own copy
-    pinned to "cuda", which is why `verify.neighbour` could not be scored beside
-    a running pipeline. `device` overrides (the offline tests pin "cpu").
-
-    embed._norm already L2-normalises, so a dot product is the cosine and no
-    renormalising is needed here. fp16 halves both the transfer and the matmul
-    and costs ~1e-3 of cosine, which is two orders below anything QUORUM turns on.
-    """
-    from .dupes import vectors
-    return vectors(db, device=device)
-
-
-def topk(db, want, k=K, batch=512, device=None):
+def topk(db, want, k=K, batch=4096, device=None):
     """{image_id: [(neighbour_id, cos), ...]} for every id in `want`.
 
-    One (batch x 694k) matmul per batch. The self-match is dropped rather than
-    assumed to be row 0: a duplicate pair scores 1.0 too, and a sheet's cells
-    are near-identical.
+    Through `dupes.topk_sim`, which streams the corpus past the card: this had
+    its own `m[rows] @ m.T`, which needs the whole matrix resident - 14 GB at
+    6.2M vectors, past the card, and 28 GB once the CPU fallback made it fp32.
+    Self is excluded there by position, not assumed to be the top hit: a
+    duplicate pair scores 1.0 too, and a sheet's cells are near-identical.
+    The matrix stays in RAM unless `device` says otherwise, as in
+    `suspects._iso`, and `batch` is large because each call streams it once.
     """
-    import torch
-    ids, m = matrix(db, device)
-    # x86 has no fp16 gemm worth the name - the same matmul is 40x slower in
-    # half than in float on the E-cores - and 845k x 1152 fp32 is 3.9GB, which
-    # is affordable off the card and is not on it.
-    if m.device.type == "cpu":
-        m = m.float()
-    dev = m.device
+    # embed._norm already L2-normalises, so a dot product is the cosine. fp16
+    # costs ~1e-3 of cosine, two orders below anything QUORUM turns on.
+    ids, m = dupes.vectors(db, device=device or "cpu")
     pos = {int(v): n for n, v in enumerate(ids)}
     want = [i for i in want if i in pos]
     out = {}
     for s in range(0, len(want), batch):
         chunk = want[s:s + batch]
-        rows = torch.tensor([pos[i] for i in chunk], device=dev)
-        sim = m[rows] @ m.T
-        sim[torch.arange(len(chunk), device=dev), rows] = -1
-        # never more neighbours than there are images, the way dupes.semantic
-        # caps it: 16 is right for a corpus and raises on a store of four.
-        cos, idx = sim.topk(min(k, sim.shape[1]), dim=1)
-        for i, (cs, ix) in enumerate(zip(cos.tolist(), idx.tolist())):
-            out[chunk[i]] = [(int(ids[j]), c) for j, c in zip(ix, cs) if c >= FLOOR]
+        cos, idx = dupes.topk_sim(m, [pos[i] for i in chunk], k)
+        for i, cs, ix in zip(chunk, cos.tolist(), idx.tolist()):
+            out[i] = [(int(ids[j]), c) for j, c in zip(ix, cs) if c >= FLOOR]
     return out
 
 
@@ -201,7 +176,6 @@ def run(db, limit=None, k=K, quorum=QUORUM, workers=None, device=None):
     agree - and is stored, so the row leaves the pending set exactly the way
     attrs.focus's "" does.
     """
-    import time
 
     from . import util
     from .attrs import PARALLEL, _attempt
@@ -210,7 +184,7 @@ def run(db, limit=None, k=K, quorum=QUORUM, workers=None, device=None):
         return
     near = topk(db, want, k, device=device)
     per = texts(db, near)
-    # the matmul's 1.9GB has to be back on the card's free list before the first
+    # the matmul's blocks have to be back on the card's free list before the first
     # ask(): llama-server needs the card to itself at -ngl 99, and
     # every row comes back 500 "upstream command exited prematurely" if it is not.
     from . import embed
@@ -227,12 +201,8 @@ def run(db, limit=None, k=K, quorum=QUORUM, workers=None, device=None):
         if err is not None:
             yield i, None, err
             continue
-        import datetime
-        now = datetime.datetime.now(datetime.UTC)
-        db.execute("INSERT INTO captions (image_id, model, text, created_at)"
-                   " VALUES (?,'neighbours',?,?) ON CONFLICT (image_id, model)"
-                   " DO UPDATE SET text=EXCLUDED.text,"
-                   " created_at=EXCLUDED.created_at", (i, kw, now))
+        now = utcnow()
+        db.execute(pg.CAPTION, (i, "neighbours", kw, now))
         # a new caption is a new source for `align` to score, so the stamp it
         # stamps comes off in the same transaction (see align.UNSCORED)
         db.execute("UPDATE images SET neigh_at=?, aligned_at=NULL WHERE id=?",

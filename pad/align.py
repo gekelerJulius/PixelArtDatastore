@@ -45,6 +45,7 @@ import re
 import numpy as np
 
 from . import dupes
+from .db import utcnow
 
 # Florence-2 opens every caption the same way ("The image is a pixel art
 # illustration of ..."). It is constant, so it shifts every score together, but
@@ -120,13 +121,10 @@ def pending(db, limit=None, redo=False, where="true"):
     """Images with an image vector and a source nothing has scored yet."""
     from . import pg
 
-    return db.execute(
-        f"SELECT id FROM images i WHERE ({where}) AND "
+    return db.execute(dupes.first(
+        "SELECT id FROM images i", f"({where}) AND "
         + (pg.pending("align") if not redo
-           else f"{pg.LIVE} AND embedded_at IS NOT NULL")
-        + f" ORDER BY {dupes.last()}"
-        + (f" LIMIT {int(limit)}" if limit else "")
-    ).fetchall()
+           else f"{pg.LIVE} AND embedded_at IS NOT NULL"), limit)).fetchall()
 
 
 def sources(db, ids):
@@ -177,11 +175,6 @@ def run(db, limit=None, where="true", batch=2048, redo=False):
                        " SET cos = EXCLUDED.cos", rows)
         # the stamp in the same transaction as the scores it stands for
         db.executemany("UPDATE images SET aligned_at=? WHERE id=?",
-                       [(_now(), int(i_)) for i_ in chunk])
+                       [(utcnow(), int(i_)) for i_ in chunk])
         db.commit()
         yield min(i + batch, len(ids)), len(ids)
-
-
-def _now():
-    import datetime
-    return datetime.datetime.now(datetime.UTC)

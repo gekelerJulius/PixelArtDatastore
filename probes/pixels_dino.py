@@ -94,7 +94,7 @@ def batches(files, rows, size, workers=8):
 def embed(db, ids, batch=128):
     import torch
     from transformers import AutoModel
-    from probes.multitask import device
+    from pad.util import device
     dev = device()
     model = AutoModel.from_pretrained(REPO, dtype=torch.bfloat16 if dev == "cuda" else torch.float32).to(dev).eval()
     files = paths(db, ids)

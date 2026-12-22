@@ -26,7 +26,7 @@ the other 17 combinations rather than by the AUC it produced.
 import numpy as np
 from PIL import Image
 
-from .features import small
+from .features import on_black, small
 
 # t along the segment: a mixture, not one of the two endpoints repeated.
 LO, HI = 0.15, 0.85
@@ -65,4 +65,4 @@ def of(a):
 
 def score(path):
     """`of` over one file, for a probe or a test with no stage around it."""
-    return of(small(Image.open(path).convert("RGB"), MAX_SIDE))
+    return of(small(on_black(Image.open(path)), MAX_SIDE))

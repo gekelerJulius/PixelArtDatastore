@@ -39,7 +39,7 @@ Four eval sets, all local:
 What it measured, August 2026 (`pad bench embed ...` / `pad bench caption ...`):
 
   embedders, cat@1 on pixelgpt / class@1 on the asset set
-    siglip2-naflex      0.210 / 0.922    <- best, and now a pipeline stage
+    siglip2-naflex      0.210 / 0.922    <- best; a stage until 2026-09-14 (pipeline.STAGES)
     siglip2-384         0.188 / 0.870    <- the corpus's existing vectors
     dinov3-vitl16       0.168 / 0.857
     dinov2-large        0.128 / 0.797
@@ -87,16 +87,14 @@ import collections
 import contextlib
 import glob
 import itertools
-import json
 import os
 import re
-import subprocess
 import threading
 import time
 
 import numpy as np
 
-from . import embed, ingest
+from . import embed, ingest, util
 
 EVAL_N = 500
 # first-N-words the subject metric is allowed to see, so a 89-word caption
@@ -119,11 +117,8 @@ def card(every=1.0):
 
     def watch():
         while not stop.wait(every):
-            r = subprocess.run(
-                ["nvidia-smi", "--query-gpu=utilization.gpu,power.draw,memory.used",
-                 "--format=csv,noheader,nounits"], capture_output=True, text=True)
-            if r.stdout.strip():
-                seen.append([float(x) for x in r.stdout.strip().split(", ")])
+            if r := util.smi():
+                seen.append([float(x) for x in r.split(", ")])
 
     t = threading.Thread(target=watch, daemon=True)
     t.start()
@@ -209,11 +204,19 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
         # no ground-truth captions: an embedder set only, like the directory one
         return ([r["id"] for r in out], [r["p"] for r in out],
                 [""] * len(out), lab, lab)
-    if source == "opus":
+    if source in ("opus", "corpus"):
+        # 'corpus' is the same measurement on the population the pipeline
+        # actually captions: 'opus' was drawn 40 per source and has no row
+        # from pixilart or spriters, which are 76.5% and 16.8% of the gated
+        # live corpus. 1,000 gated live family representatives drawn uniformly
+        # (probes/corpus_subjects.py), each labelled `primary; alt; alt` -
+        # every way a reader might fairly name the subject, since a caption
+        # saying "monster" for "oni; demon; monster" is not wrong
+        # (docs/measured/captioners.md § 14hs).
         # The hand-labelled set: 826 subjects written by looking at the image,
         # 40 per source over the 14 sources with >200 images, then a second
         # draw aimed at sprites drawn below 32px, which is where the open
-        # question was (docs/measured/README.md § 2c, § 2d). The other GT sets label
+        # question was (docs/measured/captioners.md § 2c, § 2d). The other GT sets label
         # with a filename or a generation prompt, which is not what a captioner
         # is asked to produce - `stall` and `crop` are correct filenames and no
         # captioner will ever say them. 47 images had no determinable subject
@@ -225,13 +228,14 @@ def evalset(db, n=EVAL_N, split="test", source="pixelgpt"):
         rows = db.execute(
             "SELECT i.id, COALESCE(i.clean_path,i.path) p, c.text, i.source"
             " FROM images i JOIN captions c ON c.image_id=i.id"
-            " AND c.model IN ('gt-opus','gt-human')"
+            " AND c.model = ANY(?)"
             # live only, and this is not cosmetic: 160 of the 777 hand-labelled
             # subjects sit on the generated sources retired on 2026-09-20 and
             # more on purged sheet cells, so without it 73 of a 300-row draw
             # were paths that no longer exist - and a captioner scored on a
             # hole is scored on nothing.
-            " WHERE i.state='live' ORDER BY i.id").fetchall()
+            " WHERE i.state='live' ORDER BY i.id",
+            (["gt-corpus"] if source == "corpus" else ["gt-opus", "gt-human"],)).fetchall()
         rng = np.random.default_rng(0)
         rows = [rows[i] for i in rng.permutation(len(rows))[:n]]
         lab = np.array([r["source"] for r in rows])
@@ -410,6 +414,134 @@ def score_subjects(cands, truth, budget=None):
     return float(np.mean(hits)) if hits else float("nan")
 
 
+# The lexical hit above agrees with a person on 0.583 of 115 verdicts and
+# scores wd-tagger 0.263 for writing `1girl` where the label says "woman". This
+# prompt agrees on 0.791 and holds the lexical false-positive floor (0.047
+# against 0.042 on another image's `merged` caption). Naming the subject
+# *before* comparing is what does it: asked only "is it the same thing", the
+# model said yes to 25-39% of shuffled pairs ("Pikachu" for "dragon artwork"),
+# and with stricter rules alone still 15.5% (§ 14hs). It also asks every text
+# for one main thing, so a twelve-noun list no longer gets twelve guesses.
+JUDGE = ('A description of a picture reads: "{text}"\n\n'
+         'Someone else looked at the same picture and wrote down its subject: "{label}"\n\n'
+         "First write, in a few words, the main thing the description names (`names`). "
+         "Then say whether that is the subject the other person wrote (`ok`).\n"
+         "Answer yes when they are the same thing under another name, or closely "
+         "related names for it (rat / mouse, wizard / mage, rider on a horse / mounted "
+         "lancer, sword / dagger). Answer no when the description names a different "
+         "thing (a bird for a dragon, a robot for a man), and no when all it shares with "
+         "the subject is a word that fits most pictures (character, figure, creature, "
+         "person, object, item, scene, image, game), a body part, a colour or the style.")
+JUDGE_SCHEMA = {"type": "object", "required": ["names", "ok"],
+                "properties": {"names": {"type": "string"}, "ok": {"type": "boolean"}}}
+# keyed by the pair, so a second method scored on the same set pays only for
+# its own texts: 296 calls/min at 90% of the card is 22 minutes for five
+# methods on the corpus set and nothing on a re-run
+JUDGE_CACHE = "scratchpad/subject-judge.json"
+# The 8B, by name: the pipeline's `qwen3-vl` became the 4B on 2026-10-16
+# (§ 14ja), and every judged number in docs/measured and the cache above were
+# read by the 8B, so a judge that followed the stage would move the ruler
+JUDGE_MODEL = "qwen3-vl-8b"
+
+
+def judge(pairs):
+    """[(text, label)] -> [bool]: does `text` name the subject `label`?
+
+    Needs the llama-swap endpoint, so the card: stop the pipeline first."""
+    import json
+
+    from . import attrs
+    seen = json.load(open(JUDGE_CACHE)) if os.path.exists(JUDGE_CACHE) else {}
+    key = lambda t, l: f"{l}\x1f{t}"  # noqa: E731
+    todo = sorted({(t, l) for t, l in pairs if key(t, l) not in seen})
+
+    def one(tl):
+        return attrs.ask(JUDGE.format(text=tl[0][:600], label=tl[1].replace(";", " or")),
+                         JUDGE_MODEL, schema=JUDGE_SCHEMA, max_tokens=60)["ok"]
+    for k, (tl, ok) in enumerate(zip(todo, util.tmap(one, todo, workers=attrs.PARALLEL)), 1):
+        seen[key(*tl)] = bool(ok)
+        if k % 500 == 0 or k == len(todo):
+            print(f"  judge {k}/{len(todo)}", flush=True)
+            with open(JUDGE_CACHE + ".tmp", "w") as f:
+                json.dump(seen, f)
+            os.replace(JUDGE_CACHE + ".tmp", JUDGE_CACHE)
+    judge.calls += len(todo)
+    return [seen[key(t, l)] for t, l in pairs]
+
+
+judge.calls = 0
+
+
+def judge_rate(smi):
+    """The judge's own rate with the card beside it; nothing on a cached run."""
+    if not judge.calls or not smi.get("samples"):
+        return f"{judge.calls} judge calls (the rest cached)"
+    return (f"{judge.calls} judge calls in {smi['seconds']:.0f}s ="
+            f" {judge.calls / smi['seconds'] * 60:.0f}/min"
+            f" | card {smi['util']:.0f}% util, {smi['watts']:.0f}W")
+
+
+def judged(cands, truth, ref="merged", floor_n=300, seed=0, judge=None):
+    """The table two caption methods are compared on: one dict per name in
+    `cands` ({name: [text per row]}), every text read to BUDGET words.
+
+    `subj` is the judge's rate with its exact interval and `lex` the lexical
+    hit beside it. `floor` is the judge on the *next row's* text, over the
+    first `floor_n` rows: what a caption written for another picture scores,
+    which is the judge's leniency plus the chance two pictures share a subject
+    ("girl"), and the number any rate has to be read above. `diff` is
+    name - ref on the rows both have a text for, with a paired bootstrap
+    interval - its half-width is the smallest difference this set can see, so
+    a tie is only a tie to within that.
+    """
+    judge = judge or globals()["judge"]
+    keep = [k for k, t in enumerate(truth) if subject_words(t)]
+    lab = [truth[k] for k in keep]
+    text = {m: [" ".join((c[k] or "").split()[:BUDGET]) for k in keep] for m, c in cands.items()}
+    nxt = {m: t[1:] + t[:1] for m, t in text.items()}
+    pairs = [(t, l) for m in text for t, l in zip(text[m], lab) if t]
+    pairs += [(t, l) for m in nxt for t, l in zip(nxt[m][:floor_n], lab) if t]
+    ans = dict(zip(pairs, judge(pairs)))
+    hit = {m: np.array([float(ans[t, l]) if t else np.nan for t, l in zip(text[m], lab)])
+           for m in text}
+    rng = np.random.default_rng(seed)
+    for m in text:
+        ok = ~np.isnan(hit[m])
+        fl = [ans[t, l] for t, l in zip(nxt[m][:floor_n], lab) if t]
+        row = {"name": m, "n": int(ok.sum()), "cov": float(ok.mean()),
+               "subj": float(np.nanmean(hit[m])) if ok.any() else float("nan"),
+               "ci": util.ci(int(np.nansum(hit[m])), int(ok.sum())),
+               "lex": float(np.mean([subject_hit(t, l) for t, l in zip(text[m], lab) if t] or [np.nan])),
+               "floor": float(np.mean(fl)) if fl else float("nan"), "floor_n": len(fl)}
+        if ref in hit and m != ref:
+            d = (hit[m] - hit[ref])[ok & ~np.isnan(hit[ref])]
+            if len(d):
+                bs = d[rng.integers(0, len(d), (2000, len(d)))].mean(1)
+                row.update(diff=float(d.mean()), diff_n=len(d),
+                           diff_ci=tuple(float(x) for x in np.percentile(bs, [2.5, 97.5])))
+        yield row
+
+
+def judged_line(r):
+    s = (f"{r['name']:18}{r['n']:>5}{r['cov']:>6.2f}{r['subj']:>7.3f}"
+         f" [{r['ci'][0] or 0:.3f}, {r['ci'][1] or 0:.3f}]{r['lex']:>7.3f}{r['floor']:>7.3f}")
+    if "diff" in r:
+        s += f"   {r['diff']:+.3f} [{r['diff_ci'][0]:+.3f}, {r['diff_ci'][1]:+.3f}] n={r['diff_n']}"
+    return s
+
+
+JUDGED_HEAD = (f"{'text':18}{'n':>5}{'cov':>6}{'subj':>7} {'[95%]':^14}{'lex':>7}{'floor':>7}"
+               "   text - ref on shared rows [95%]")
+
+
+def compare(db, models, n=EVAL_N, source="opus", ref="merged"):
+    """judged() over stored captions. Like by_source(), it captions nothing."""
+    ids, _, truth, _, _ = evalset(db, n, source=source)
+    cands = {m: dict(db.execute("SELECT image_id, text FROM captions WHERE model=?"
+                                " AND image_id = ANY(?)", (m, list(ids)))) for m in models}
+    return judged({m: [g.get(i, "") for i in ids] for m, g in cands.items()}, truth, ref)
+
+
 def verdicts(db, source=None):
     """Per-model human accuracy from the `verdicts` table, with an exact CI.
 
@@ -440,12 +572,10 @@ def verdicts(db, source=None):
     # half-width is kept as the return shape because it is what the tally prints
     # and what entry 14's bar (+/-0.022) is stated in; it is only symmetric now
     # by construction, which near the ends is the honest direction to err.
-    from scipy.stats import binomtest
-
     out = []
     for r in rows:
         n, k = r["n"], r["k"] or 0
-        lo, hi = binomtest(k, n).proportion_ci()
+        lo, hi = util.ci(k, n)
         out.append((r["model"], k / n, (hi - lo) / 2, n))
     return out
 

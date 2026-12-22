@@ -11,7 +11,6 @@ Offline: the vectors live in an in-memory table shaped like `emb_image`.
 
 from pgvector import HalfVector
 from _store import add, scratch, vec_table
-import sqlite3
 
 import lightgbm as lgb
 import numpy as np

@@ -1,13 +1,12 @@
 """Walk directories, extract features, insert. Idempotent on path."""
 import contextlib
-import datetime
 import json
 import os
 import re
 from pathlib import Path
 
-from . import features
-from .db import commit_retry
+from . import features, pg
+from .db import commit_retry, utcnow
 
 # One list, used by the directory walker, the zip walker and the url matcher in
 # scrape.py - they had drifted apart, so avif files were downloaded by one path
@@ -38,7 +37,7 @@ def _reject(db, path, reason, source, meta, sha=None, state="rejected"):
     """
     cols = ["path", "sha256", "source", "added_at", "state", "reason",
             "retired_at", "has_meta", *UNMEASURED]
-    vals = [path, sha or "", source, _now(), state, reason, _now(), bool(meta),
+    vals = [path, sha or "", source, utcnow(), state, reason, utcnow(), bool(meta),
             *UNMEASURED.values()]
     # A re-reject of the same path keeps the id it already has: re-running a
     # rule must not mint a second row for one file.
@@ -51,8 +50,6 @@ def _reject(db, path, reason, source, meta, sha=None, state="rejected"):
     return None
 
 
-def _now():
-    return datetime.datetime.now(datetime.UTC)
 
 
 def _side(db, id_, **cols):
@@ -93,7 +90,7 @@ def retire(db, row, reason, state="rejected", commit=True):
     Anything sharing the store with a running pipeline leaves it True.
     """
     db.execute("UPDATE images SET state=?, reason=?, retired_at=? WHERE id=?",
-               (state, reason, _now(), row["id"]))
+               (state, reason, utcnow(), row["id"]))
     if commit:
         db.commit()
 
@@ -310,7 +307,7 @@ def add(db, path, source="local", license=None, meta=None, feats=None) -> int | 
         return _reject(db, path, why, source, meta, feats["sha256"])
     row = feats | {
         "path": path, "source": source, "license": license, "meta": meta,
-        "added_at": _now(),
+        "added_at": utcnow(),
     }
     # ON CONFLICT, not an INSERT plus a DELETE from `rejects`: a path that was
     # filtered before and passes now is the *same* row going live, which is
@@ -329,18 +326,25 @@ def add(db, path, source="local", license=None, meta=None, feats=None) -> int | 
     return id_
 
 
+def images_under(root):
+    """Every image file below `root`, in a stable order."""
+    return (p for p in sorted(Path(root).rglob("*"))
+            if p.suffix.lower() in EXTS and p.is_file())
+
+
 def add_dir(db, root, source="local", license=None):
     """Yields (path, id_or_None, error_or_None) as it goes."""
-    for n, p in enumerate(sorted(Path(root).rglob("*"))):
-        if p.suffix.lower() not in EXTS or not p.is_file():
-            continue
+    for p in images_under(root):
+        # per file, not per 500: a failed statement aborts the transaction, so
+        # the batch's commit was a rollback of every row it had already
+        # reported added. ~1ms of commit against ~100ms of extract.
         try:
-            yield str(p), add(db, p, source, license), None
-        except Exception as e:  # a corrupt download must not kill the run
-            yield str(p), None, e
-        if n % 500 == 0:  # don't hold 100k rows in one transaction
+            id_ = add(db, p, source, license)
             db.commit()
-    db.commit()
+            yield str(p), id_, None
+        except Exception as e:  # a corrupt download must not kill the run
+            db.rollback()
+            yield str(p), None, e
 
 
 # A tree whose directory names *are* the label: face/face_03.png is class
@@ -372,10 +376,7 @@ def add_gt(db, root, source="local", license=None):
     that the dupes stage has to find again - with the better label on the copy.
     """
     root = Path(root).resolve()
-    n = 0
-    for p in sorted(root.rglob("*")):
-        if p.suffix.lower() not in EXTS or not p.is_file():
-            continue
+    for p in images_under(root):
         cls, subject = path_label(p, root)
         try:
             feats = features.extract(p)
@@ -384,12 +385,7 @@ def add_gt(db, root, source="local", license=None):
                              (feats["sha256"],)).fetchone()
             id_ = row[0] if row else add(db, p, source, license, feats=feats)
             if id_ is not None:
-                db.execute(
-                    "INSERT INTO captions (image_id, model, text, created_at)"
-                    " VALUES (?,'dataset',?,?) ON CONFLICT (image_id, model)"
-                    " DO UPDATE SET text=EXCLUDED.text,"
-                    " created_at=EXCLUDED.created_at",
-                    (id_, subject, _now()))
+                db.execute(pg.CAPTION, (id_, "dataset", subject, utcnow()))
                 # A merge into the existing meta, not a meta= on add(): the
                 # row may be an existing one with a reddit title in it that
                 # must survive. gt_class is deliberately not `tags`, which
@@ -403,12 +399,35 @@ def add_gt(db, root, source="local", license=None):
                     "     || EXCLUDED.meta",
                     (id_, json.dumps({"gt_class": cls, "gt": subject})))
                 db.execute("UPDATE images SET has_meta=true WHERE id=?", (id_,))
+            db.commit()       # per file, for add_dir's reason
             yield str(p), id_, None
         except Exception as e:
+            db.rollback()
             yield str(p), None, e
-        if (n := n + 1) % 200 == 0:
-            db.commit()
-    db.commit()
+
+
+def sync_tags(db, ids):
+    """Make `image_tags` say what `captions`' wd-tagger lists say, for `ids`.
+
+    The table is `content_tags`' tag arm and nothing wrote it for three weeks:
+    it stopped at 746,146 images while `captions` reached 3.93M, so the
+    documented tag query missed four tagged images in five (entry 131). The
+    view cannot unnest the comma list instead - `WHERE tag = ?` does not push
+    through an unnest, and that plan is a parallel seq scan of `captions`
+    (§ 14ih). So the list stays the source and this is the one statement pair
+    every writer of it calls: the tagger's write, a retirement (the list is
+    gone, so the rows go), a restore and the backfill. Replace, not upsert: a
+    re-tag drops tags too. The caller's transaction.
+    """
+    ids = list(ids)
+    db.execute("DELETE FROM image_tags WHERE image_id = ANY(?)"
+               " AND source = 'wd-tagger'", (ids,))
+    return db.execute(
+        "INSERT INTO image_tags (image_id, tag, source, at)"
+        " SELECT c.image_id, t, c.model, c.created_at FROM captions c,"
+        " LATERAL unnest(string_to_array(c.text, ', ')) t"
+        " WHERE c.image_id = ANY(?) AND c.model = 'wd-tagger' AND t <> ''"
+        " ON CONFLICT DO NOTHING", (ids,)).rowcount
 
 
 def retire_captions(db, ids, chunk=5000, keep=("gt-%", "dataset")):
@@ -453,8 +472,10 @@ def retire_captions(db, ids, chunk=5000, keep=("gt-%", "dataset")):
                        f" ON CONFLICT (image_id, model) DO UPDATE"
                        f" SET text=EXCLUDED.text, created_at=EXCLUDED.created_at",
                        [part] + args)
-            return db.execute(f"DELETE FROM captions WHERE {sel}",
-                              [part] + args).rowcount
+            n = db.execute(f"DELETE FROM captions WHERE {sel}",
+                           [part] + args).rowcount
+            sync_tags(db, part)
+            return n
 
         # commit_retry, not a bare execute: this runs beside whatever else is
         # writing, and a repair that dies halfway is the one thing it must not do

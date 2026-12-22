@@ -63,7 +63,8 @@ were. **107.9 GB.** The row count is a third of the 301,755 surplus rows the
 query predicted and the byte total is within 5% of it, which is the same fact
 twice: two thirds of the duplicated *rows* live inside a zip
 (`...zip!member.png`), where there is no file to link and the members are small
-- the bytes were always in the 105k standalone files. It is safe because nothing here writes an original in place, and it makes
+- the bytes were always in the 105k standalone files. It is safe because nothing here writes an original in place, and
+  it makes
 `purge.files` more correct rather than less - a rejected path's bytes go when
 the last live row lets go of them. `purge.links` compares the **files**, not
 the stored `sha256`: a wrong hash would overwrite one image with another, and
