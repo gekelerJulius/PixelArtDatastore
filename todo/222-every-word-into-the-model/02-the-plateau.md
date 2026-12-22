@@ -138,8 +138,20 @@ with run4's session 3:
 
 The distilled init costs 0.055 nats of plan CE, and the tree wins back 0.018 in 105 train-min while the decay is
 already cutting the LR. It does not catch up by run4's end. Nothing here shows the tree head learning the plan
-faster than the flat head, once its start is paid. The controller retries for a T4 to finish the leg and its end
-eval; the flat head stays in the next run.
+faster than the flat head, once its start is paid. The flat head stays in the next run.
+
+**The end** (12-22 01:13-03:00, a free T4 after 17 h of retries): the leg reached 5040 train-min and its end eval
+(cfg 2, the same draws), against run4's end at the same train-min:
+
+| | held plan | held front1 | held pal | follow top5 | DINO FD32 | stat gap | struct AUC | plan agree 1 / 4 |
+|---|---|---|---|---|---|---|---|---|
+| tree | 1.049 | 1.343 | 1.129 | .125 | 32.1 | .872 | .774 | .684 / .463 |
+| run4 | 1.008 | 1.425 | 1.137 | .160 | 29.8 | .728 | .741 | .745 / .651 |
+
+The tree ends 0.041 nats behind on plan CE, the gap the probe showed, and behind on every draw read: DINO +2.3 (noise
+about ±1), every critic further from the reals, the drawn plan's agreement down. Follow's −.035 is inside its ±.04
+noise. Its first plan step reads 0.082 lower, but the deeper levels lose more than that. Closed: the flat heads
+stay.
 
 ## What the home card should do
 
@@ -177,7 +189,7 @@ They run off the deep run's checkpoints at its evals, so they need no second car
 next lever is the draw's start or training on the model's own partial draws (rules 26, 95).
 
 **Not on the home card:** captioning the remaining 1.9M rows. Data is not binding (above), and Kaggle's free T4s
-do it at no cost once the weekly quota resets. The tree leg finishes on free Colab if a T4 comes.
+do it at no cost once the weekly quota resets. The tree leg ended on 12-22 (above).
 
 **To start it** ([part 3](03-the-home-card.md) is the step-by-step handoff; the home box, from the repo checkout on this
 branch, `uv sync`ed, logged in with `hf auth login`
