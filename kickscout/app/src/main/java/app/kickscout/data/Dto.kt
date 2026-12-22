@@ -76,11 +76,22 @@ data class MarketPlayerDto(
     @SerialName("ap") val averagePoints: Int? = null,
     @SerialName("prc") val price: Amount? = null,
     @SerialName("exs") val expiresInSeconds: Amount? = null,
-    @SerialName("ofc") val offerCount: Int = 0,
     @SerialName("u") val seller: SellerDto? = null,
     @SerialName("uop") val myOffer: Amount? = null,
     @SerialName("uoid") val myOfferId: String? = null,
     @SerialName("prob") val probability: Int? = null,
+    /** Bids on this listing. Others' bids are only filled in for the user's own listings. */
+    @SerialName("ofs") val offers: List<OfferDto> = emptyList(),
+) {
+    /** "0" and nothing at all both mean no bid. */
+    val hasMyOffer get() = !myOfferId.isNullOrEmpty() && myOfferId != "0"
+}
+@Serializable
+data class OfferDto(
+    @SerialName("uoid") val id: String = "",
+    @SerialName("u") val userId: String = "",
+    @SerialName("unm") val userName: String = "",
+    @SerialName("uop") val price: Amount = 0,
 )
 @Serializable data class SellerDto(@SerialName("i") val id: String = "", @SerialName("n") val name: String = "")
 
@@ -154,15 +165,31 @@ data class TeamPlayerDto(
 data class PlayerDto(
     @SerialName("i") val id: String = "",
     @SerialName("fn") val firstName: String = "",
+    @SerialName("ln") val lastName: String = "",
+    @SerialName("shn") val shirtNumber: Int? = null,
+    @SerialName("tn") val teamName: String = "",
+    @SerialName("pim") val image: String? = null,
     @SerialName("stxt") val statusText: String? = null,
     @SerialName("tfhmvt") val dayChange: Amount? = null,
+    @SerialName("tp") val totalPoints: Int = 0,
+    @SerialName("ap") val averagePoints: Int = 0,
     @SerialName("g") val goals: Int = 0,
     @SerialName("a") val assists: Int = 0,
+    @SerialName("cs") val cleanSheets: Int = 0,
+    @SerialName("y") val yellowCards: Int = 0,
+    @SerialName("yr") val yellowRedCards: Int = 0,
+    @SerialName("r") val redCards: Int = 0,
+    @SerialName("sec") val secondsPlayed: Int = 0,
+    @SerialName("smc") val started: Int = 0,
+    @SerialName("ismc") val inSquad: Int = 0,
     @SerialName("prob") val probability: Int? = null,
+    /** On the user's watchlist ("scouted"). */
+    @SerialName("iposl") val watched: Boolean = false,
 )
 
 @Serializable data class PerformanceDto(@SerialName("it") val seasons: List<SeasonDto> = emptyList())
-@Serializable data class SeasonDto(@SerialName("ph") val matches: List<PerformanceMatchDto> = emptyList())
+@Serializable
+data class SeasonDto(@SerialName("ti") val title: String = "", @SerialName("ph") val matches: List<PerformanceMatchDto> = emptyList())
 @Serializable
 data class PerformanceMatchDto(
     val day: Int = 0,
@@ -173,7 +200,58 @@ data class PerformanceMatchDto(
     /** 5 started, 3 came on, 4 stayed on the bench, anything else was not in the squad. */
     @SerialName("st") val role: Int = 0,
     @SerialName("mdst") val matchStatus: Int = 0,
+    @SerialName("t1") val home: String = "",
+    @SerialName("t2") val away: String = "",
+    @SerialName("t1g") val homeGoals: Int? = null,
+    @SerialName("t2g") val awayGoals: Int? = null,
 )
 
 @Serializable data class ValueHistoryDto(@SerialName("it") val points: List<ValuePointDto> = emptyList())
 @Serializable data class ValuePointDto(@SerialName("dt") val day: Int = 0, @SerialName("mv") val value: Amount = 0)
+
+@Serializable data class PlayerTransfersDto(@SerialName("it") val items: List<PlayerTransferDto> = emptyList())
+@Serializable
+data class PlayerTransferDto(
+    /** Left out when Kickbase took him back. */
+    @SerialName("unm") val buyer: String? = null,
+    @SerialName("dt") val date: String = "",
+    @SerialName("trp") val price: Amount = 0,
+    /** 0 drafted, 1 bought, 2 sold, 3 returned, 4 league reset. */
+    @SerialName("t") val type: Int = 0,
+)
+
+@Serializable data class WatchlistDto(@SerialName("it") val items: List<WatchedDto> = emptyList())
+@Serializable data class WatchedDto(@SerialName("pi") val id: String = "")
+
+@Serializable
+data class OverviewDto(
+    /** When the season began for this league, not when it was founded. */
+    @SerialName("dt") val seasonStart: String = "",
+    @SerialName("b") val startBudget: Amount = 0,
+    @SerialName("us") val managers: List<ManagerDto> = emptyList(),
+)
+@Serializable data class ManagerDto(@SerialName("i") val id: String = "", @SerialName("n") val name: String = "")
+
+@Serializable data class RankingDto(@SerialName("us") val users: List<RankedDto> = emptyList())
+@Serializable
+data class RankedDto(
+    @SerialName("i") val id: String = "",
+    @SerialName("sp") val points: Int = 0,
+    @SerialName("tv") val teamValue: Amount = 0,
+)
+
+/** One manager's side of a transfer, newest first, 25 to a page, reaching back across seasons. */
+@Serializable data class ManagerTransfersDto(@SerialName("it") val items: List<ManagerTransferDto> = emptyList())
+@Serializable
+data class ManagerTransferDto(
+    @SerialName("pi") val playerId: String = "",
+    /** 1 bought, 2 sold. */
+    @SerialName("tty") val type: Int = 0,
+    @SerialName("trp") val price: Amount = 0,
+    @SerialName("dt") val date: String = "",
+    /** Left out when Kickbase was the other side. */
+    @SerialName("othnm") val otherManager: String? = null,
+)
+
+@Serializable data class BidRequest(val price: Long)
+@Serializable data class ListingRequest(@SerialName("pi") val playerId: String, @SerialName("prc") val price: Long)

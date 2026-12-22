@@ -68,6 +68,8 @@ data class ScoreCard(
     val fixtures: List<RatedFixture>,
     /** Without the match history the score leans on fewer facts. */
     val estimated: Boolean,
+    /** What his points are normally worth; null while too few players have any. */
+    val fairPrice: Long? = null,
 ) {
     val sell get() = 100 - total
 }
@@ -88,6 +90,13 @@ class PriceCurve(players: List<PlayerFacts>) {
         slope = if (sxx > 0) sxy / sxx else 0.0
         spread = sample.map { it.averagePoints - mean }.deviation()
         residualSpread = sample.map { it.averagePoints - expected(it.marketValue) }.deviation()
+    }
+
+    /** The price at which this many points are normal, kept within the prices the curve was fitted to. */
+    fun fairPrice(points: Double): Long? {
+        if (sample.size < 20 || slope <= 0) return null
+        val price = exp(meanX + (points - mean) / slope)
+        return price.coerceIn(FLOOR.toDouble(), sample.maxOf { it.marketValue }.toDouble()).toLong()
     }
 
     fun expected(price: Long) = max(0.0, mean + slope * (ln(max(price, FLOOR).toDouble()) - meanX))
@@ -145,6 +154,7 @@ class Scorer(private val curve: PriceCurve, private val strength: TeamStrength) 
             factors = factors, availability = available * gate,
             availabilityReason = reason ?: "Rarely plays".takeIf { gate < 0.9 },
             fixtures = fixtures, estimated = player.history == null,
+            fairPrice = curve.fairPrice(points).takeIf { player.averagePoints > 0 },
         )
     }
 
@@ -208,9 +218,8 @@ class Scorer(private val curve: PriceCurve, private val strength: TeamStrength) 
     }
 
     private fun momentum(player: PlayerFacts): FactorScore? {
-        fun growth(change: Long?) = change?.let { it * 100.0 / max(player.marketValue - it, PriceCurve.FLOOR) }
-        val week = growth(player.weekChange)
-        val day = growth(player.dayChange)
+        val week = player.weekChange?.let { growth(it, player.marketValue) }
+        val day = player.dayChange?.let { growth(it, player.marketValue) }
         // Yesterday alone is noisy, the week alone misses a turn.
         val pace = listOfNotNull(week, day?.times(7)).averageOr(null) ?: return null
         val reason = listOfNotNull(week?.let { "${signed(it)} in 7 days" }, day?.let { "${signed(it)} last day" })

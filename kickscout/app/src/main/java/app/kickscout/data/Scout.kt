@@ -1,5 +1,6 @@
 package app.kickscout.data
 
+import app.kickscout.score.BestEleven
 import app.kickscout.score.Fixture
 import app.kickscout.score.PlayedMatch
 import app.kickscout.score.PlayerFacts
@@ -18,10 +19,15 @@ import java.time.Instant
 import java.time.format.DateTimeParseException
 import java.util.concurrent.atomic.AtomicInteger
 
-data class Listing(val price: Long, val expiresAt: Instant?, val seller: String?, val offers: Int, val myOffer: Long?)
+data class Listing(
+    val price: Long, val expiresAt: Instant?,
+    /** The selling manager; null for Kickbase's own listings, the only ones the highest bid wins by itself. */
+    val seller: String?,
+    val myOffer: Long?, val myOfferId: String?,
+)
 
 /** [needed]: selling him would leave no legal line-up. */
-data class Owned(val profit: Long?, val needed: Boolean, val listed: Boolean)
+data class Owned(val profit: Long?, val needed: Boolean, val listed: Boolean, val offers: List<OfferDto>)
 
 data class Candidate(val player: PlayerFacts, val card: ScoreCard, val listing: Listing?, val owned: Owned?) {
     val price get() = listing?.price ?: player.marketValue
@@ -36,25 +42,39 @@ data class Snapshot(
     internal val scorer: Scorer,
     internal val fixtures: Map<String, List<Fixture>>,
     internal val seasonStart: String,
+    internal val clubs: Clubs,
+    val watched: Set<String>,
 ) {
     val buy = candidates.filter { it.listing != null && it.owned == null }.sortedByDescending { it.card.total }
     val sell = candidates.filter { it.owned != null }.sortedBy { it.card.total }
     val all = candidates.sortedByDescending { it.card.total }
+    val eleven = BestEleven.of(sell.map { it.player to it.card })
 }
+
+/** The part of a refresh that a bid or a sale does not change, about nine tenths of the requests. */
+class Clubs(val table: List<TableRowDto>, val teams: List<TeamDto>, val matches: List<MatchDto>, val gaps: Int)
+
+/** What the player's own page shows beyond his score. */
+data class PlayerPage(
+    val profile: PlayerDto?, val seasons: List<SeasonDto>, val values: List<ValuePointDto>, val transfers: List<PlayerTransferDto>,
+    /** Club id to abbreviation, for the opponents of past matches. */
+    val clubs: Map<String, String>,
+)
 
 class Scout(private val api: KickbaseApi, private val clock: Clock = Clock.systemUTC()) {
 
-    suspend fun load(league: LeagueDto): Snapshot = coroutineScope {
+    /** With [previous], only what a trade can change is read again. */
+    suspend fun load(league: LeagueDto, previous: Snapshot? = null): Snapshot = coroutineScope {
         val gaps = AtomicInteger()
-        val competition = league.competitionId
         val marketJob = async { api.market(league.id) }
         val squadJob = async { api.squad(league.id) }
         val budget = async { api.budget(league.id) }
-        val matchesJob = async { api.matches(competition) }
-        val table = api.table(competition)
-        val teams = table.map { row -> async { optional(gaps) { api.team(competition, row.teamId, league.id) } } }
-            .awaitAll().filterNotNull()
-        val matches = matchesJob.await()
+        val watched = async { optional(gaps) { api.watchlist(league.id) } }
+        val clubs = previous?.clubs ?: clubs(league)
+        gaps.addAndGet(clubs.gaps)
+        val table = clubs.table
+        val teams = clubs.teams
+        val matches = clubs.matches
         val squad = squadJob.await().associateBy { it.id }
         val market = marketJob.await().associateBy { it.id }
 
@@ -102,7 +122,13 @@ class Scout(private val api: KickbaseApi, private val clock: Clock = Clock.syste
         // The match history costs two or three requests per player, so only those a decision is due on.
         val now = clock.instant()
         val detailed = (market.keys + squad.keys)
-            .map { id -> async { id to details(league, facts.getValue(id), seasonStart, gaps) } }
+            .map { id ->
+                val known = previous?.candidates?.find { it.player.id == id }?.player?.takeIf { it.history != null }
+                async {
+                    val fresh = facts.getValue(id)
+                    id to (known?.copy(marketValue = fresh.marketValue, status = fresh.status) ?: details(league, fresh, seasonStart, gaps))
+                }
+            }
             .awaitAll().toMap()
 
         val counts = squad.values.groupingBy { it.position }.eachCount()
@@ -111,17 +137,42 @@ class Scout(private val api: KickbaseApi, private val clock: Clock = Clock.syste
                 ?.let {
                     Listing(
                         it.price ?: it.marketValue, it.expiresInSeconds?.let(now::plusSeconds),
-                        it.seller?.name?.ifEmpty { null }, it.offerCount,
-                        it.myOffer.takeIf { _ -> !it.myOfferId.isNullOrEmpty() && it.myOfferId != "0" },
+                        it.seller?.name?.ifEmpty { null },
+                        it.myOffer.takeIf { _ -> it.hasMyOffer }, it.myOfferId.takeIf { _ -> it.hasMyOffer },
                     )
                 }
             val owned = squad[p.id]?.let {
-                Owned(it.profit, (counts[it.position] ?: 0) <= (MINIMUM[it.position] ?: 0), it.onMarket)
+                Owned(it.profit, (counts[it.position] ?: 0) <= (MINIMUM[it.position] ?: 0), it.onMarket || p.id in market,
+                    market[p.id]?.offers.orEmpty().filter { offer -> offer.id.isNotEmpty() && offer.price > 0 }.sortedByDescending { offer -> offer.price })
             }
             val price = listing?.price ?: p.marketValue
             Candidate(p, scorer.score(p, price, fixtures[p.teamId].orEmpty()), listing, owned)
         }
-        Snapshot(league, budget.await(), candidates, gaps.get(), scorer, fixtures, seasonStart)
+        Snapshot(league, budget.await(), candidates, gaps.get(), scorer, fixtures, seasonStart, clubs, watched.await().orEmpty())
+    }
+
+    private suspend fun clubs(league: LeagueDto): Clubs = coroutineScope {
+        val gaps = AtomicInteger()
+        val matches = async { api.matches(league.competitionId) }
+        val table = api.table(league.competitionId)
+        val teams = table.map { row -> async { optional(gaps) { api.team(league.competitionId, row.teamId, league.id) } } }
+        Clubs(table, teams.awaitAll().filterNotNull(), matches.await(), gaps.get())
+    }
+
+    suspend fun page(snapshot: Snapshot, id: String): PlayerPage = coroutineScope {
+        val gaps = AtomicInteger()
+        val league = snapshot.league
+        val profile = async { optional(gaps) { api.player(league.id, id) } }
+        val performance = async { optional(gaps) { api.performance(league.competitionId, id) } }
+        val values = async { optional(gaps) { api.valueHistory(league.competitionId, id, 365) } }
+        val transfers = async { optional(gaps) { api.playerTransfers(league.id, id) } }
+        PlayerPage(
+            profile.await(),
+            performance.await()?.seasons.orEmpty().filter { season -> season.matches.any { it.matchStatus and FINISHED != 0 } },
+            values.await().orEmpty().filter { it.value > 0 }.sortedBy { it.day }, transfers.await().orEmpty(),
+            snapshot.clubs.table.associate { it.teamId to it.name } +
+                snapshot.clubs.matches.flatMap { listOf(it.home to it.homeSymbol, it.away to it.awaySymbol) },
+        )
     }
 
     /** Turns an estimated score into a full one. */

@@ -10,7 +10,7 @@ import androidx.compose.ui.graphics.lerp
 
 private val Dark = darkColorScheme(
     primary = Color(0xFF5FD39A), onPrimary = Color(0xFF00391F),
-    secondaryContainer = Color(0xFF254034), onSecondaryContainer = Color(0xFFCDE9DA),
+    secondary = Color(0xFF5FD39A), secondaryContainer = Color(0xFF254034), onSecondaryContainer = Color(0xFFCDE9DA),
     background = Color(0xFF101614), onBackground = Color(0xFFE2E9E5),
     surface = Color(0xFF101614), onSurface = Color(0xFFE2E9E5), onSurfaceVariant = Color(0xFFA3B0AA),
     surfaceContainerLow = Color(0xFF17201D), surfaceContainer = Color(0xFF1B2521),
@@ -19,7 +19,7 @@ private val Dark = darkColorScheme(
 )
 private val Light = lightColorScheme(
     primary = Color(0xFF0B6B43), onPrimary = Color.White,
-    secondaryContainer = Color(0xFFCFE9DB), onSecondaryContainer = Color(0xFF0A2F1E),
+    secondary = Color(0xFF0B6B43), secondaryContainer = Color(0xFFCFE9DB), onSecondaryContainer = Color(0xFF0A2F1E),
     background = Color(0xFFF5F8F6), onBackground = Color(0xFF16201B),
     surface = Color(0xFFF5F8F6), onSurface = Color(0xFF16201B), onSurfaceVariant = Color(0xFF52605A),
     surfaceContainerLow = Color.White, surfaceContainer = Color(0xFFEAF0ED),

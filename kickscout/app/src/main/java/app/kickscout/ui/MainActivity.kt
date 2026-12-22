@@ -9,6 +9,8 @@ import androidx.activity.viewModels
 import androidx.core.content.edit
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import app.kickscout.data.FileStore
+import app.kickscout.data.HistoryReader
 import app.kickscout.data.KeystoreSessionStore
 import app.kickscout.data.KickbaseApi
 import app.kickscout.data.Scout
@@ -20,7 +22,7 @@ class MainActivity : ComponentActivity() {
                 val prefs = applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
                 val api = KickbaseApi(KeystoreSessionStore(applicationContext))
                 ScoutViewModel(
-                    api, Scout(api),
+                    api, Scout(api), HistoryReader(api, FileStore(applicationContext.filesDir)),
                     savedLeague = { prefs.getString("league", null) },
                     saveLeague = { prefs.edit { putString("league", it) } },
                 )
@@ -33,12 +35,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             KickScoutTheme {
-                val state = model.state
-                if (state.loggedIn) {
-                    ScoutScreen(state, model::refresh, model::choose, model::logout, model::complete)
-                } else {
-                    LoginScreen(state.busy, state.error, model::login)
-                }
+                App(model)
             }
         }
     }

@@ -1,8 +1,10 @@
 package app.kickscout
 
+import app.kickscout.data.HistoryReader
 import app.kickscout.data.KickbaseApi
 import app.kickscout.data.Session
 import app.kickscout.data.SessionStore
+import app.kickscout.data.TextStore
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -16,11 +18,19 @@ import kotlin.random.Random
 /** The captured payloads are from the evening before matchday 25 of 2025/26. */
 val CAPTURED_AT: Clock = Clock.fixed(Instant.parse("2026-03-05T12:00:00Z"), ZoneOffset.UTC)
 
+private val TODAY = CAPTURED_AT.instant().epochSecond / 86400
+
 fun resource(name: String) = checkNotNull(FakeKickbase::class.java.getResource("/$name.json")).readText()
 
 class MemoryStore(var session: Session? = null) : SessionStore {
     override fun load() = session
     override fun save(session: Session?) { this.session = session }
+}
+
+class MemoryFiles : TextStore {
+    val files = mutableMapOf<String, String>()
+    override fun read(name: String) = files[name]
+    override fun write(name: String, text: String) { files[name] = text }
 }
 
 /**
@@ -61,6 +71,29 @@ class FakeKickbase : Dispatcher() {
     }
     val market = players.filter { it !in squad && it.starts > 0.2 }.shuffled(Random(2)).take(14)
 
+    /** Every call that would change the account, as "METHOD path body". */
+    val writes = ConcurrentLinkedQueue<String>()
+    val bids = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+    val sold = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+    val listed = java.util.Collections.synchronizedSet(mutableSetOf(squad[3].id))
+    /** What the next write gets instead of a success. */
+    @Volatile var nextWrite: MockResponse? = null
+
+    class Deal(val manager: Int, val player: P, val type: Int, val price: Long, val date: Instant)
+    private fun valueOn(p: P, day: Long) = p.value * (800 + 200 * (day - TODAY + 364) / 364) / 1000
+    /** Two auctions every five days for ten months, won by managers 1 to 5; 42 is the user. */
+    val deals: List<Deal> = run {
+        val random = Random(11)
+        (0 until 120).map { i ->
+            val date = CAPTURED_AT.instant().minusSeconds((i * 60L + 5) * 3600)
+            val player = players[random.nextInt(players.size)]
+            val manager = if (i % 8 == 0) 42 else 1 + random.nextInt(5)
+            val premium = 1 + 0.02 + 0.12 * random.nextDouble() * random.nextDouble() * 2
+            Deal(manager, player, 1, (valueOn(player, date.epochSecond / 86400) * premium).toLong(), date)
+        }
+    }
+
+    fun reader(api: KickbaseApi, files: TextStore = MemoryFiles()) = HistoryReader(api, files, CAPTURED_AT)
     fun api(store: SessionStore) = KickbaseApi(store, server.url("/"))
 
     override fun dispatch(request: RecordedRequest): MockResponse {
@@ -77,6 +110,7 @@ class FakeKickbase : Dispatcher() {
             return ok(session("t2"))
         }
         if (request.headers["Authorization"] != "Bearer $validToken") return MockResponse(code = 403)
+        if (request.method != "GET") return write(request.method, path, body)
         val id = Regex("/(?:players|teams)/(\\d+)").find(path)?.groupValues?.get(1)
         val player = players.find { "${it.id}" == id }
         return when {
@@ -87,16 +121,44 @@ class FakeKickbase : Dispatcher() {
             path.endsWith("/teamprofile") -> ok(
                 """{"tid":"$id","tn":"x","tv":${players.filter { it.team == id }.sumOf { it.value }},"it":[${players.filter { it.team == id }.joinToString { common(it) }}]}""",
             )
-            path.endsWith("/market") -> ok("""{"it":[${market.withIndex().joinToString { (i, p) ->
-                val seller = if (i == 0) ""","u":{"i":"55","n":"Toni"}""" else ""
+            path.endsWith("/overview") -> ok(
+                """{"dt":"2025-07-01T00:00:00Z","b":50000000,"us":[{"i":"42","n":"me"},${(1..5).joinToString { """{"i":"$it","n":"Rival $it "}""" }}]}""",
+            )
+            path.endsWith("/ranking") -> ok("""{"us":[${(listOf(42) + (1..5)).joinToString { """{"i":"$it","sp":${9000 + it * 37},"tv":${120_000_000 + it * 1_000_000}}""" }}]}""")
+            path.endsWith("/transfer") -> {
+                val manager = path.split("/")[5].toInt()
+                val start = request.url.queryParameter("start")!!.toInt()
+                val mine = deals.filter { it.manager == manager }.drop(start).take(25)
+                ok("""{"it":[${mine.joinToString { """{"pi":"${it.player.id}","pn":"x","tty":${it.type},"trp":${it.price},"dt":"${it.date}"}""" }}]}""")
+            }
+            path.endsWith("/scoutedplayers") -> ok("""{"it":[{"pi":"${market[2].id}"}]}""")
+            path.endsWith("/transferHistory") -> ok("""{"it":[{"u":"1","unm":"Rival 1","dt":"2025-11-09T22:27:39Z","trp":5100000,"t":1},{"dt":"2025-11-14T05:36:32Z","trp":5000000,"t":2}]}""")
+            path.endsWith("/market") -> ok("""{"it":[${squad.filter { it.id in listed && it.id !in sold }.joinToString("") { common(it, ""","u":{"i":"42","n":"me"},"ofs":[{"uoid":"o9","u":"3","unm":"Rival 3","uop":${it.value + 250_000}}]""") + "," }}${market.withIndex().joinToString { (i, p) ->
+                val seller = (if (i == 0) ""","u":{"i":"55","n":"Toni"}""" else "") +
+                    bids[p.id]?.let { ""","uoid":"b${p.id}","uop":$it""" }.orEmpty()
                 common(p, ""","fn":"Max","prc":${if (i == 0) p.value * 3 / 2 else p.value},"exs":${3600 * (i + 2)}$seller""")
             }}]}""")
-            path.endsWith("/squad") -> ok("""{"it":[${squad.joinToString { common(it, ""","mvgl":${it.week * 3},"tfhmvt":${it.week / 7}""") }}]}""")
+            path.endsWith("/squad") -> ok("""{"it":[${squad.filter { it.id !in sold }.joinToString { common(it, ""","mvgl":${it.week * 3},"tfhmvt":${it.week / 7}""") }}]}""")
             path.endsWith("/performance") -> ok(performance(player!!))
+            path.endsWith("/marketvalue/365") -> ok("""{"it":[${(TODAY - 364..TODAY).joinToString { """{"dt":$it,"mv":${valueOn(player!!, it)}}""" }}]}""")
             "/marketvalue/" in path -> ok("""{"it":[${(0..10).joinToString { """{"dt":${20400 + it},"mv":${player!!.value - (10 - it) * 1000}}""" }}]}""")
-            player != null -> ok("""{"i":"$id","fn":"Max","ln":"${player.name}","st":${player.status},"tfhmvt":${player.week / 6}${if (player.status == 1) ""","stxt":"Muscle problems - misses the next match"""" else ""}}""")
+            player != null -> ok("""{"i":"$id","fn":"Max","ln":"${player.name}","shn":7,"tn":"${player.team}","tp":${player.avg * 20},"ap":${player.avg},"g":6,"a":3,"cs":4,"y":2,"sec":${1500 * 60},"smc":17,"ismc":22,"st":${player.status},"tfhmvt":${player.week / 6}${if (player.status == 1) ""","stxt":"Muscle problems - misses the next match"""" else ""}}""")
             else -> MockResponse(code = 404)
         }
+    }
+
+    private fun write(method: String, path: String, body: String): MockResponse {
+        writes += "$method $path $body".trim()
+        nextWrite?.let { nextWrite = null; return it }
+        val id = Regex("/market/(\\d+)").find(path)?.groupValues?.get(1)?.toInt()
+        when {
+            method == "POST" && path.endsWith("/offers") -> bids[id!!] = Regex("\\d+").find(body)!!.value.toLong()
+            method == "DELETE" && "/offers/" in path -> bids.remove(id!!)
+            method == "POST" && (path.endsWith("/sell") || path.endsWith("/accept")) -> sold += id!!
+            method == "POST" && path.endsWith("/market") -> listed += Regex("\"pi\":\"(\\d+)\"").find(body)!!.groupValues[1].toInt()
+            method == "DELETE" && id != null -> listed -= id
+        }
+        return MockResponse(code = 204)
     }
 
     private fun session(token: String) = """{"u":{"id":"42","name":"me"},"tkn":"$token","rtkn":"r1"}"""
@@ -113,7 +175,7 @@ class FakeKickbase : Dispatcher() {
             val date = Instant.parse("2025-08-23T13:30:00Z").plusSeconds(day * 7L * 86400).toString()
             if (day > 24) return@joinToString """{"day":$day,"md":"$date","st":0,"mdst":0}"""
             val (role, minutes) = if (random.nextDouble() < p.starts) 5 to 90 else if (random.nextBoolean()) 3 to 20 else 4 to 0
-            """{"day":$day,"p":${if (minutes > 0) p.avg + random.nextInt(-30, 31) else 0},"mp":"$minutes'","md":"$date","st":$role,"mdst":2}"""
+            """{"day":$day,"p":${if (minutes > 0) p.avg + random.nextInt(-30, 31) else 0},"mp":"$minutes'","md":"$date","st":$role,"mdst":2,"t1":"${if (day % 2 == 0) p.team else "2"}","t2":"${if (day % 2 == 0) "3" else p.team}","t1g":${day % 4},"t2g":${day % 3}}"""
         }
         return """{"it":[{"ti":"2025/2026","n":"Bundesliga","ph":[$matches]}]}"""
     }

@@ -1,7 +1,7 @@
 # KickScout
 
-An Android app that rates every Kickbase player from 0 to 100 and shows who to buy from your
-transfer market and who to sell from your squad. Unofficial and read-only: it never bids or sells.
+An unofficial Android app for Kickbase. It rates every player from 0 to 100, estimates what a bid has
+to be to win him, and places bids and sales, each only after a confirmation.
 
 This is a self-contained Gradle project. It shares nothing with the rest of the repository.
 
@@ -22,6 +22,29 @@ squad, and for anyone else when you open them.
 
 The weights are judgement, not fitted to past results. They are all in
 [`Scoring.kt`](app/src/main/java/app/kickscout/score/Scoring.kt).
+
+## The win chance
+
+Kickbase's own listings go to the highest bid. The app reads every manager's purchases of the past
+year, looks up the player's market value at that moment and fits how far the best rival bid lies above
+market value ([`BidModel.kt`](app/src/main/java/app/kickscout/score/BidModel.kt)). Market value and the
+weekly trend are used only if they predicted your league's earlier auctions better than doing without.
+
+- It needs 15 auctions won by others. Below that it shows no number.
+- Your own wins only say that nobody bid more, and count as that.
+- Auctions without any bid appear in no transfer list, so at first the chance reads too low. The app
+  notes the listings it sees and counts those nobody bought, so this shrinks with use.
+- The bid screen says how its past advice would have done on auctions it had not seen.
+- In simulated leagues (`BidModelTest`), bids at the 80% price won 76 to 84% on average. A single league
+  with 30 auctions ranged from 67 to 88%.
+
+Listings by other managers have no win chance: the seller decides.
+
+## Bids and sales
+
+A bid or sale is sent once and never repeated by itself. If the answer gets lost, the app says so and
+reloads, because a second attempt could sell or pay twice. The endpoints come from Kickbase's web
+client. The tests run them against a fake server, not against Kickbase.
 
 ## Build
 
