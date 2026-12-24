@@ -49,6 +49,8 @@ import app.kickscout.data.Candidate
 import app.kickscout.data.PerformanceMatchDto
 import app.kickscout.data.PlayerPage
 import app.kickscout.data.gain
+import app.kickscout.score.Forecast
+import app.kickscout.score.ValueModel
 import kotlin.math.roundToInt
 
 private val PAGES = listOf("Score", "Matches", "Value", "Transfers")
@@ -114,7 +116,7 @@ fun PlayerScreen(
                     section == 0 -> ScoreSection(candidate, selling, remember(snapshot, candidate) { if (candidate.owned == null) snapshot.gain(candidate) else null })
                     page == null -> Text("Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     section == 1 -> MatchesSection(page)
-                    section == 2 -> ValueSection(page)
+                    section == 2 -> ValueSection(page, state.forecasts[player.id])
                     else -> TransfersSection(page)
                 }
             }
@@ -189,7 +191,7 @@ private fun ScoreSection(candidate: Candidate, selling: Boolean, gain: Int?) {
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest, drawStopIndicator = {},
             )
             Text(
-                "${part.reason} · ${(part.factor.weight * 100).roundToInt()}% of the score",
+                "${part.reason} · ${(part.weight * 100).roundToInt()}% of the score",
                 style = MaterialTheme.typography.bodySmall, color = quiet,
             )
         }
@@ -256,7 +258,7 @@ private fun MatchRow(match: PerformanceMatchDto, page: PlayerPage) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ValueSection(page: PlayerPage) {
+private fun ValueSection(page: PlayerPage, forecast: Forecast?) {
     if (page.values.size < 2) return Text("No market value history yet.")
     var span by rememberSaveable { mutableIntStateOf(92) }
     val points = remember(page, span) { page.values.filter { it.day > page.values.last().day - span } }
@@ -272,6 +274,13 @@ private fun ValueSection(page: PlayerPage) {
         Text(dayLabel(at.day), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     ValueChart(points, selected) { selected = it }
+    if (forecast != null) Column {
+        Text("In ${ValueModel.HORIZON} evenings: about ${change(forecast.change)} (${ahead(page.values.last().value, forecast)})", fontWeight = FontWeight.Medium)
+        Text(
+            "Four times out of five between ${change(forecast.low)} and ${change(forecast.high)}",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
     listOf(1 to "Last day", 7 to "7 days", 30 to "30 days", 90 to "90 days").forEach { (days, label) ->
         val now = page.values.last()
         page.values.lastOrNull { it.day <= now.day - days }?.let { then ->

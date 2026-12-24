@@ -61,6 +61,7 @@ import app.kickscout.data.Candidate
 import app.kickscout.data.LeagueDto
 import app.kickscout.data.LeagueHistory
 import app.kickscout.data.Snapshot
+import app.kickscout.score.Forecast
 import app.kickscout.score.growth
 import java.time.Duration
 
@@ -78,6 +79,8 @@ private enum class Sort(val label: String, val order: Comparator<Candidate>) {
     POINTS("Most points", compareByDescending { it.player.averagePoints }),
     RISING("Rising fastest", compareByDescending { growth(it.player.weekChange, it.player.marketValue) }),
     CHEAP("Cheapest", compareBy { it.price }),
+    /** Ordered in the list itself: the forecasts are not part of a candidate. */
+    FORECAST("Value forecast", compareBy { 0 }),
 }
 
 @Composable
@@ -117,6 +120,7 @@ private fun ScoutScreen(
     model: ScoutViewModel,
 ) {
     val tabs = rememberSaveableStateHolder()
+    var matchday by rememberSaveable { mutableStateOf(false) }
     var pulled by remember { mutableStateOf(false) }
     if (!state.busy) pulled = false
     val snapshot = state.snapshot
@@ -143,10 +147,10 @@ private fun ScoutScreen(
                     if (state.busy) Notice("Reading the market, every club and your squad. This takes a few seconds, but only the first time.")
                 } else tabs.SaveableStateProvider(tab) {
                     when (tab) {
-                        Tab.TODAY -> Today(state, snapshot, model::open, onTab, model::setAlerts)
+                        Tab.TODAY -> Today(state, snapshot, model::open, onTab, { matchday = true; onTab(Tab.LEAGUE) }, model::checkAgainstPast, model::setAlerts)
                         Tab.TEAM -> Team(state, snapshot, model::open, model::trade)
-                        Tab.LEAGUE -> League(state.history, state.historyNote, snapshot, model::open)
-                        else -> PlayerList(snapshot, tab, state.history, model::open)
+                        Tab.LEAGUE -> League(model, snapshot, matchday) { matchday = it }
+                        else -> PlayerList(snapshot, tab, state.history, state.forecasts, model::open)
                     }
                 }
             }
@@ -155,7 +159,7 @@ private fun ScoutScreen(
 }
 
 @Composable
-private fun PlayerList(snapshot: Snapshot, tab: Tab, history: LeagueHistory?, onOpen: (String) -> Unit) {
+private fun PlayerList(snapshot: Snapshot, tab: Tab, history: LeagueHistory?, forecasts: Map<String, Forecast>, onOpen: (String) -> Unit) {
     var position by rememberSaveable { mutableStateOf<Int?>(null) }
     var affordable by rememberSaveable { mutableStateOf(false) }
     var bids by rememberSaveable { mutableStateOf(false) }
@@ -167,7 +171,7 @@ private fun PlayerList(snapshot: Snapshot, tab: Tab, history: LeagueHistory?, on
         (position == null || it.player.position == position) && (!affordable || it.price <= snapshot.budget.budget) &&
             (!watched || it.player.id in snapshot.watched) && (!bids || it.listing?.myOffer != null) &&
             it.player.name.contains(query.trim(), ignoreCase = true)
-    }.sortedWith(sort.order)
+    }.sortedWith(if (sort == Sort.FORECAST) compareByDescending { forecasts[it.player.id]?.change ?: -100.0 } else sort.order)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         if (snapshot.gaps > 0) {
             item { Notice("${snapshot.gaps} requests to Kickbase failed, so some scores use less data.") }
@@ -183,7 +187,7 @@ private fun PlayerList(snapshot: Snapshot, tab: Tab, history: LeagueHistory?, on
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SortChip(sort, tab) { sort = it }
+                SortChip(sort, tab, forecasts.isNotEmpty()) { sort = it }
                 POSITIONS.forEach { (id, label) ->
                     FilterChip(position == id, { position = if (position == id) null else id }, { Text(label) })
                 }
@@ -203,7 +207,7 @@ private fun PlayerList(snapshot: Snapshot, tab: Tab, history: LeagueHistory?, on
         }
         items(shown, key = { it.player.id }) { candidate ->
             PlayerRow(
-                candidate, model = history?.model, owner = history?.owners?.get(candidate.player.id)?.takeIf { !it.me }?.name,
+                candidate, model = history?.model, forecast = forecasts[candidate.player.id].takeIf { sort == Sort.FORECAST }, owner = history?.owners?.get(candidate.player.id)?.takeIf { !it.me }?.name,
             ) { onOpen(candidate.player.id) }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
@@ -211,12 +215,12 @@ private fun PlayerList(snapshot: Snapshot, tab: Tab, history: LeagueHistory?, on
 }
 
 @Composable
-private fun SortChip(sort: Sort, tab: Tab, onSort: (Sort) -> Unit) {
+private fun SortChip(sort: Sort, tab: Tab, forecasts: Boolean, onSort: (Sort) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         AssistChip({ open = true }, { Text(sort.label) }, trailingIcon = { Icon(Icons.Default.ArrowDropDown, "Change order") })
         DropdownMenu(open, { open = false }) {
-            Sort.entries.filter { it != Sort.ENDING || tab == Tab.MARKET }.forEach {
+            Sort.entries.filter { (it != Sort.ENDING && (it != Sort.FORECAST || forecasts)) || (tab == Tab.MARKET && it == Sort.ENDING) }.forEach {
                 DropdownMenuItem({ Text(it.label) }, { open = false; onSort(it) })
             }
         }

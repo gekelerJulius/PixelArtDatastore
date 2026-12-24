@@ -40,6 +40,8 @@ import app.kickscout.data.priceFor
 import app.kickscout.score.PlayerFacts
 import coil3.compose.AsyncImage
 import app.kickscout.score.BidModel
+import app.kickscout.score.Forecast
+import app.kickscout.score.ValueModel
 import app.kickscout.score.RatedFixture
 import java.time.Clock
 import java.time.Duration
@@ -72,7 +74,7 @@ internal fun roomy() = LocalConfiguration.current.let { it.screenWidthDp / it.fo
 
 @Composable
 internal fun PlayerRow(
-    candidate: Candidate, selling: Boolean = false, model: BidModel? = null, owner: String? = null, onClick: () -> Unit,
+    candidate: Candidate, selling: Boolean = false, model: BidModel? = null, owner: String? = null, forecast: Forecast? = null, onClick: () -> Unit,
 ) {
     val player = candidate.player
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -105,6 +107,7 @@ internal fun PlayerRow(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 candidate.card.fixtures.forEach { FixtureChip(it) }
             }
+            forecast?.let { Text("Value ${change(it.change)} expected in ${ValueModel.HORIZON} evenings", style = MaterialTheme.typography.bodySmall) }
             candidate.listing?.expiresAt?.let { TimeLeft(it) }
             note(candidate, selling, owner)?.let { Text(it, color = quiet, style = MaterialTheme.typography.bodySmall) }
             if (!selling) remember(candidate, model) { model?.takeIf { candidate.listing?.ended == false }?.priceFor(candidate, 0.8) }?.let {

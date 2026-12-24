@@ -28,7 +28,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -38,17 +42,30 @@ import app.kickscout.data.Snapshot
 import app.kickscout.data.Task
 import app.kickscout.data.TaskKind
 import app.kickscout.data.ideas
+import app.kickscout.data.running
 import app.kickscout.data.tasks
+import app.kickscout.score.ValueModel
 import java.time.Duration
 
 /** Where the app opens: what needs doing, and the few best moves. */
 @Composable
-internal fun Today(state: UiState, snapshot: Snapshot, onOpen: (String) -> Unit, onTab: (Tab) -> Unit, onAlerts: (Boolean) -> Unit) {
+internal fun Today(state: UiState, snapshot: Snapshot, onOpen: (String) -> Unit, onTab: (Tab) -> Unit, onMatchday: () -> Unit, onCheck: () -> Unit, onAlerts: (Boolean) -> Unit) {
+    var record by rememberSaveable { mutableStateOf(false) }
+    if (record) return TrackRecord(state, onCheck) { record = false }
     val model = state.history?.model
     val tasks = remember(snapshot, model) { snapshot.tasks(model, clock.instant(), ::money) }
+    // Only where four out of five outcomes point the same way.
+    val movers = remember(snapshot, state.forecasts) {
+        val known = snapshot.candidates.mapNotNull { c -> state.forecasts[c.player.id]?.let { c to it } }
+        known.filter { it.first.owned != null && it.second.high < 0 }.sortedBy { it.second.change }.take(3) +
+            known.filter { it.first.owned == null && it.first.listing != null && it.second.low > 0 }.sortedByDescending { it.second.change }.take(3)
+    }
     val ideas = remember(snapshot, model) { snapshot.ideas(model) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item { Overview(snapshot) }
+        snapshot.running(clock.instant())?.let { day ->
+            item { LinkCard("Matchday $day is on", "Your points, the league's live table and who still has to play", onMatchday) }
+        }
         item { Heading("To do") }
         if (tasks.isEmpty()) item {
             Text("Nothing needs you right now.", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -64,6 +81,22 @@ internal fun Today(state: UiState, snapshot: Snapshot, onOpen: (String) -> Unit,
         items(snapshot.buy.take(3), key = { "buy ${it.player.id}" }) { PlayerRow(it, model = model) { onOpen(it.player.id) } }
         item { Heading("First to sell", "See all") { onTab(Tab.TEAM) } }
         items(snapshot.sell.take(2), key = { "sell ${it.player.id}" }) { PlayerRow(it, selling = true) { onOpen(it.player.id) } }
+        if (movers.isNotEmpty()) {
+            item { Heading("Values likely to move in ${ValueModel.HORIZON} evenings") }
+            items(movers, key = { "value ${it.first.player.id}" }) { (candidate, forecast) -> ForecastRow(candidate, forecast) { onOpen(candidate.player.id) } }
+        }
+        item { Heading("Behind the numbers") }
+        item {
+            LinkCard(
+                "How good are the numbers?",
+                when {
+                    state.learning != null -> "Checking against past matchdays…"
+                    state.learned == null -> "Check the score against past matchdays and unlock value forecasts"
+                    state.learned.score?.adopted == true -> "The score uses weights learned from past matchdays"
+                    else -> "Checked against past matchdays"
+                },
+            ) { record = true }
+        }
         item { Alerts(state.alerts, onAlerts) }
     }
 }
@@ -81,6 +114,19 @@ private fun Overview(snapshot: Snapshot) = FlowRow(
     snapshot.matchday?.let {
         val left = Duration.between(clock.instant(), it.kickoff)
         if (!left.isNegative) figure("Matchday ${it.day} in", span(left))
+    }
+}
+
+@Composable
+private fun LinkCard(title: String, text: String, onClick: () -> Unit) = Card(
+    Modifier.fillMaxWidth().padding(16.dp, 8.dp).clickable(onClick = onClick), colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainerHigh),
+) {
+    Row(Modifier.padding(14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.Medium)
+            Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

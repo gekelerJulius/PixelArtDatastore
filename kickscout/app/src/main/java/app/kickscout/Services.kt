@@ -6,6 +6,7 @@ import app.kickscout.data.FileStore
 import app.kickscout.data.HistoryReader
 import app.kickscout.data.KeystoreSessionStore
 import app.kickscout.data.KickbaseApi
+import app.kickscout.data.Learner
 import app.kickscout.data.Scout
 import app.kickscout.data.SnapshotCache
 import app.kickscout.ui.Settings
@@ -19,7 +20,8 @@ class Services internal constructor(
 ) : Settings {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val files = FileStore(context.filesDir)
-    val scout = Scout(api)
+    val learner = Learner(api, files)
+    val scout = Scout(api, weights = learner::weights)
     val cache = SnapshotCache(files)
     val reader = HistoryReader(api, files)
 

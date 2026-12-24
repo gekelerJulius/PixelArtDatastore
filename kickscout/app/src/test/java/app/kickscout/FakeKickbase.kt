@@ -83,7 +83,11 @@ class FakeKickbase : Dispatcher() {
     @Volatile var nextWrite: MockResponse? = null
 
     class Deal(val manager: Int, val player: P, val type: Int, val price: Long, val date: Instant)
-    private fun valueOn(p: P, day: Long) = p.value * (800 + 200 * (day - TODAY + 364) / 364) / 1000
+    /** A year's rise of a quarter with waves on it, today at the top of a rise for one half and of a fall for the other. */
+    private fun valueOn(p: P, day: Long) =
+        (p.value * (800 + 200 * (day - TODAY + 364) / 364) / 1000 * (1 + (if (p.id % 2 == 0) 0.04 else -0.04) * kotlin.math.sin((day - TODAY) / 4.0))).toLong()
+    /** Matchday 25 under way: one match over, one running. */
+    @Volatile var live = false
     /** Two auctions every five days for ten months, won by managers 1 to 5; 42 is the user. */
     val deals: List<Deal> = run {
         val random = Random(11)
@@ -120,14 +124,24 @@ class FakeKickbase : Dispatcher() {
             path == "/v4/leagues/selection" -> ok("""{"it":[{"i":"9","n":"Rush","cpi":"1","gpm":3},{"i":"77","n":"Sunday League","cpi":"1","gpm":1}],"anol":2}""")
             path.endsWith("/me/budget") -> ok("""{"pbaa":8100000.0,"b":12600000.0,"bs":1}""")
             path.endsWith("/table") -> ok(resource("table"))
-            path.endsWith("/matchdays") -> ok(resource("matchdays"))
+            path.endsWith("/matchdays") -> ok(if (!live) resource("matchdays") else resource("matchdays").replace("\"day\":17}", "\"day\":25}").liveMatch("8534", 2, 3, 1, "90").liveMatch("8527", 1, 0, 1, "67"))
+            path.endsWith("/teamcenter") -> {
+                val manager = path.split("/")[5].toInt()
+                if (request.url.queryParameter("dayNumber") != "25") return MockResponse(code = 400)
+                val his = if (manager == 42) squad.take(11) else players.filter { it !in squad && it !in market && it.id % 6 == manager }.take(11)
+                val rows = his.withIndex().joinToString { (i, p) ->
+                    val state = if (!live) 0 else when (i % 3) { 0 -> 2; 1 -> 1; else -> 0 }
+                    """{"i":"${p.id}","n":"${p.name}","tid":"${p.team}","mst":$state,"ictp":${i == 0 && manager == 42}${if (state > 0) ""","p":${p.avg}""" else ""}}"""
+                }
+                ok("""{"us":[{"i":"$manager","mdp":${if (manager == 4) 0 else 5},"pa":${manager != 4}}],"lp":[$rows],"nlp":[]}""")
+            }
             path.endsWith("/teamprofile") -> ok(
                 """{"tid":"$id","tn":"x","tv":${players.filter { it.team == id }.sumOf { it.value }},"it":[${players.filter { it.team == id }.joinToString { common(it) }}]}""",
             )
             path.endsWith("/overview") -> ok(
                 """{"dt":"2025-07-01T00:00:00Z","b":50000000,"us":[{"i":"42","n":"me"},${(1..5).joinToString { """{"i":"$it","n":"Rival $it "}""" }}]}""",
             )
-            path.endsWith("/ranking") -> ok("""{"us":[${(listOf(42) + (1..5)).joinToString { """{"i":"$it","sp":${9000 + it * 37},"tv":${120_000_000 + it * 1_000_000}}""" }}]}""")
+            path.endsWith("/ranking") -> ok("""{"us":[${(listOf(42) + (1..5)).joinToString { """{"i":"$it","n":"${if (it == 42) "me" else "Rival $it "}","mdp":5,"sp":${9000 + it * 37},"tv":${120_000_000 + it * 1_000_000}}""" }}]}""")
             path.contains("/managers/") && path.endsWith("/squad") -> {
                 val manager = path.split("/")[5].toInt()
                 val his = if (manager == 42) squad else players.filter { it !in squad && it !in market && it.id % 6 == manager }.take(14)
@@ -149,6 +163,7 @@ class FakeKickbase : Dispatcher() {
             path.endsWith("/squad") -> ok("""{"it":[${squad.filter { it.id !in sold }.joinToString { common(it, ""","mvgl":${it.week * 3},"tfhmvt":${it.week / 7}${lineup.indexOf("${it.id}").let { slot -> if (slot < 0) "" else ""","lo":$slot""" }}""") }}]}""")
             path.endsWith("/performance") -> ok(performance(player!!))
             path.endsWith("/marketvalue/365") -> ok("""{"it":[${(TODAY - 364..TODAY).joinToString { """{"dt":$it,"mv":${valueOn(player!!, it)}}""" }}]}""")
+            member && "/marketvalue/" in path -> ok("""{"it":[${(TODAY - 91..TODAY).joinToString { """{"dt":$it,"mv":${valueOn(player!!, it)}}""" }}]}""")
             "/marketvalue/" in path -> ok("""{"it":[${(0..10).joinToString { """{"dt":${20400 + it},"mv":${player!!.value - (10 - it) * 1000}}""" }}]}""")
             player != null -> ok("""{"i":"$id","fn":"Max","ln":"${player.name}","shn":7,"tn":"${player.team}","tp":${player.avg * 20},"ap":${player.avg},"g":6,"a":3,"cs":4,"y":2,"sec":${1500 * 60},"smc":17,"ismc":22,"st":${player.status},"tfhmvt":${player.week / 6}${if (player.status == 1) ""","stxt":"Muscle problems - misses the next match"""" else ""}}""")
             else -> MockResponse(code = 404)
@@ -188,6 +203,9 @@ class FakeKickbase : Dispatcher() {
         }
         return """{"it":[{"ti":"2025/2026","n":"Bundesliga","ph":[$matches]}]}"""
     }
+
+    private fun String.liveMatch(id: String, state: Int, home: Int, away: Int, minute: String) =
+        replace(Regex("(\"mi\":\\s*\"$id\"[^}]*?\"st\":\\s*)0"), "$1$state,\"t1g\":$home,\"t2g\":$away,\"mtd\":\"$minute\"")
 
     private fun ok(body: String) = MockResponse(code = 200, body = body)
 }

@@ -15,8 +15,8 @@ android {
         applicationId = "app.kickscout"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 4
+        versionName = "4.0"
     }
     signingConfigs {
         // Committed on purpose: with a per-machine debug key, an APK built elsewhere cannot be

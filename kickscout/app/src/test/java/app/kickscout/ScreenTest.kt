@@ -13,12 +13,16 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.geometry.Offset
+import app.kickscout.data.Learner
+import app.kickscout.data.Phase
 import app.kickscout.data.Scout
 import app.kickscout.data.SnapshotCache
 import app.kickscout.ui.App
@@ -64,9 +68,14 @@ class ScreenTest {
     }
     @After fun stop() = fake.server.close()
 
-    private fun launch(dark: Boolean = true): ScoutViewModel {
+    private fun viewModel(): ScoutViewModel {
         val api = fake.api(session)
-        val model = ScoutViewModel(api, Scout(api, CAPTURED_AT), fake.reader(api), SnapshotCache(files), settings, CAPTURED_AT)
+        val learner = Learner(api, files, CAPTURED_AT)
+        return ScoutViewModel(api, Scout(api, CAPTURED_AT, learner::weights), fake.reader(api), SnapshotCache(files), settings, learner, CAPTURED_AT)
+    }
+
+    private fun launch(dark: Boolean = true): ScoutViewModel {
+        val model = viewModel()
         compose.setContent { KickScoutTheme(dark) { App(model) } }
         return model
     }
@@ -193,8 +202,7 @@ class ScreenTest {
         val first = launch()
         logIn(first)
         fake.broken = Regex(".") // Offline.
-        val api = fake.api(session)
-        val second = ScoutViewModel(api, Scout(api, CAPTURED_AT), fake.reader(api), SnapshotCache(files), settings, CAPTURED_AT)
+        val second = viewModel()
         until { !second.state.busy }
         assertEquals(first.state.snapshot!!.all.map { it.player to it.card }, second.state.snapshot!!.all.map { it.player to it.card })
         assertFalse(second.state.fresh)
@@ -240,6 +248,69 @@ class ScreenTest {
         compose.onNodeWithText("zzz").assertExists()
     }
 
+    @Test fun checkingAgainstThePast() {
+        val model = launch()
+        logIn(model)
+        assertTrue(model.state.forecasts.isEmpty())
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("How good are the numbers?"))
+        compose.onNodeWithText("How good are the numbers?").performClick()
+        shot("dark-record-before")
+        compose.onNodeWithText("Check against the past").performClick()
+        until { model.state.learning == null && model.state.learned != null }
+        shot("dark-record")
+        val learned = model.state.learned!!
+        println("score ${learned.score}\nvalue ${learned.value}")
+        assertTrue(learned.score!!.matchdays >= 15)
+        assertTrue(learned.value!!.adopted)
+        until { model.state.forecasts.isNotEmpty() }
+        val used = model.state.snapshot!!.all.first { it.card.factors.size == 6 }.card.factors.associate { it.factor to it.weight }
+        val expected = if (learned.score.adopted) learned.score.weights else used.keys.associateWith { it.weight }
+        for ((factor, weight) in expected) assertEquals(weight, used.getValue(factor), 1e-9)
+        compose.onNodeWithContentDescription("Back to Today").performClick()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("yours, worth", substring = true))
+        shot("dark-movers")
+        val target = model.state.snapshot!!.buy.first { it.player.id in model.state.forecasts }.player.id
+        open(model, target)
+        compose.onNodeWithText("Value").performClick()
+        compose.onNodeWithText("In 3 evenings: about", substring = true).assertExists()
+        shot("dark-forecast")
+        assertEquals(null, model.state.learning)
+        // The result outlives the app; what was read for it does not.
+        val before = fake.requests.size
+        assertEquals(learned.at, viewModel().let { second -> until { !second.state.busy }; second.state.learned!!.at })
+        assertTrue(fake.requests.size - before < 400)
+    }
+
+    @Test fun matchdayLive() {
+        fake.live = true
+        val model = launch()
+        logIn(model)
+        compose.onNodeWithText("Rivals").performClick()
+        compose.onNodeWithText("Matchday").performClick()
+        until { model.state.live != null }
+        val live = model.state.live!!
+        assertEquals(25, live.day)
+        assertTrue(live.running)
+        assertEquals(listOf(1, 1, 7), listOf(Phase.FINISHED, Phase.RUNNING, Phase.UPCOMING).map { p -> live.matches.count { it.phase == p } })
+        val me = live.managers.single { it.me }
+        val counted = fake.squad.take(11).filterIndexed { i, _ -> i % 3 < 2 }.sumOf { it.avg } + fake.squad[0].avg
+        assertEquals(counted, me.points)
+        assertEquals(9000 + 42 * 37 - 5 + counted, me.seasonPoints)
+        assertEquals(3, me.toPlay)
+        assertEquals(0, live.managers.single { it.id == "4" }.points)
+        compose.onNodeWithText("FCB 3:1 BMG").assertIsDisplayed()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("me (you)"))
+        compose.onNodeWithText("me (you)").performClick()
+        shot("dark-live")
+        fake.broken = Regex("/teamcenter")
+        compose.mainClock.advanceTimeBy(61_000)
+        until { model.state.live!!.managers.all { it.players.isEmpty() && it.points == 5 } }
+        fake.broken = Regex("/ranking")
+        compose.mainClock.advanceTimeBy(61_000)
+        until { model.state.liveError != null }
+        assertEquals(6, model.state.live!!.managers.size)
+    }
+
     @Test fun wrongPasswordIsExplained() {
         logIn(launch(), "wrong")
         compose.onNodeWithText("did not accept", substring = true).assertIsDisplayed()
@@ -255,6 +326,10 @@ class ScreenTest {
         shot("small-lineup")
         compose.onNodeWithText("Buy").performClick()
         shot("small-buy")
+        compose.onNodeWithText("Rivals").performClick()
+        compose.onNodeWithText("Matchday").performClick()
+        until { model.state.live != null }
+        shot("small-live")
         open(model, model.state.snapshot!!.buy[1].player.id)
         shot("small-player")
     }

@@ -16,7 +16,8 @@ import kotlin.math.sqrt
  * multiplier and not a seventh factor because it does not trade off: no fixture list makes up for
  * not playing. The sell score is 100 minus the same number, so the two lists cannot disagree.
  *
- * The weights and the constants below are judgement, not a fit to past results.
+ * The weights below are judgement. [ScoreCheck] tests them against past matchdays on the user's
+ * phone and replaces them if others predicted better; the other constants stay judgement.
  */
 
 enum class Factor(val label: String, val weight: Double) {
@@ -32,7 +33,7 @@ enum class Factor(val label: String, val weight: Double) {
 enum class Role { START, SUB, BENCH, ABSENT }
 
 @Serializable
-data class PlayedMatch(val day: Int, val role: Role, val minutes: Int, val points: Int)
+data class PlayedMatch(val day: Int, val role: Role, val minutes: Int, val points: Int, /** Epoch day. */ val date: Int = 0)
 
 data class Fixture(val day: Int, val opponent: String, val opponentId: String, val home: Boolean)
 
@@ -64,7 +65,7 @@ data class PlayerFacts(
     val image: String? = null,
 )
 
-data class FactorScore(val factor: Factor, val value: Int, val reason: String)
+data class FactorScore(val factor: Factor, val value: Int, val reason: String, /** Share of the total. */ val weight: Double = factor.weight)
 
 data class ScoreCard(
     val total: Int,
@@ -136,7 +137,11 @@ class TeamStrength(teams: List<TeamForm>) {
     private companion object { const val HOME_EDGE = 0.35 }
 }
 
-class Scorer(private val curve: PriceCurve, private val strength: TeamStrength) {
+class Scorer(
+    private val curve: PriceCurve, private val strength: TeamStrength,
+    /** From [ScoreCheck], once it has found better ones. */
+    private val weights: Map<Factor, Double> = Factor.entries.associateWith { it.weight },
+) {
 
     fun score(player: PlayerFacts, price: Long, upcoming: List<Fixture>): ScoreCard {
         val fixtures = upcoming.take(5).map(strength::rate)
@@ -149,9 +154,12 @@ class Scorer(private val curve: PriceCurve, private val strength: TeamStrength) 
             fixtures(fixtures),
             momentum(player),
             form(player),
-        )
-        // A factor without data is left out and its weight shared, rather than guessed at 50.
-        val mean = factors.sumOf { it.value * it.factor.weight } / factors.sumOf { it.factor.weight }
+        ).let { known ->
+            // A factor without data is left out and its weight shared, rather than guessed at 50.
+            val sum = known.sumOf { weights.getValue(it.factor) }
+            known.map { it.copy(weight = if (sum > 0) weights.getValue(it.factor) / sum else 1.0 / known.size) }
+        }
+        val mean = factors.sumOf { it.value * it.weight }
         val (available, reason) = availability(player.status)
         // A bargain who never leaves the bench would otherwise still reach a middling score.
         val gate = if (starts == null) 1.0 else 0.5 + 0.5 * min(1.0, starts.value / 50.0)

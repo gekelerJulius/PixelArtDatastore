@@ -75,8 +75,8 @@ class KickbaseApi(
     suspend fun market(league: String) = get("v4/leagues/$league/market", MarketDto.serializer()).items
     suspend fun squad(league: String) = get("v4/leagues/$league/squad", SquadDto.serializer()).items
     suspend fun table(competition: String) = get("v4/competitions/$competition/table", TableDto.serializer()).items
-    suspend fun matches(competition: String) =
-        get("v4/competitions/$competition/matchdays", MatchdaysDto.serializer()).days.flatMap { it.matches }
+    suspend fun matchdays(competition: String) = get("v4/competitions/$competition/matchdays", MatchdaysDto.serializer())
+    suspend fun matches(competition: String) = matchdays(competition).days.flatMap { it.matches }
     suspend fun team(competition: String, team: String, league: String) =
         get("v4/competitions/$competition/teams/$team/teamprofile?leagueId=$league", TeamDto.serializer())
     suspend fun player(league: String, player: String) =
@@ -91,7 +91,10 @@ class KickbaseApi(
         get("v4/leagues/$league/scoutedplayers", WatchlistDto.serializer()).items.map { it.id }.toSet()
     suspend fun overview(league: String) =
         get("v4/leagues/$league/overview?includeManagersAndBattles=true", OverviewDto.serializer())
-    suspend fun ranking(league: String) = get("v4/leagues/$league/ranking", RankingDto.serializer()).users
+    suspend fun ranking(league: String, day: Int? = null) =
+        get("v4/leagues/$league/ranking" + day?.let { "?dayNumber=$it" }.orEmpty(), RankingDto.serializer()).users
+    suspend fun teamCenter(league: String, manager: String, day: Int) =
+        get("v4/leagues/$league/users/$manager/teamcenter?dayNumber=$day", TeamCenterDto.serializer())
     suspend fun managerTransfers(league: String, manager: String, start: Int) =
         get("v4/leagues/$league/managers/$manager/transfer?start=$start", ManagerTransfersDto.serializer()).items
 

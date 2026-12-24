@@ -14,7 +14,7 @@ class MainActivity : ComponentActivity() {
         viewModelFactory {
             initializer {
                 val services = Services.of(applicationContext)
-                ScoutViewModel(services.api, services.scout, services.reader, services.cache, services)
+                ScoutViewModel(services.api, services.scout, services.reader, services.cache, services, services.learner)
             }
         }
     }

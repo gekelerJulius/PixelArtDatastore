@@ -10,12 +10,17 @@ import app.kickscout.data.HistoryReader
 import app.kickscout.data.KickbaseApi
 import app.kickscout.data.LeagueDto
 import app.kickscout.data.LeagueHistory
+import app.kickscout.data.Learned
+import app.kickscout.data.Learner
+import app.kickscout.data.Live
+import app.kickscout.data.LiveReader
 import app.kickscout.data.PlayerPage
 import app.kickscout.data.RefusedException
 import app.kickscout.data.Scout
 import app.kickscout.data.Snapshot
 import app.kickscout.data.SnapshotCache
 import app.kickscout.data.UncertainException
+import app.kickscout.score.Forecast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -46,6 +51,14 @@ data class UiState(
     /** Outcome of the last trade, shown once. */
     val message: String? = null,
     val alerts: Boolean = false,
+    /** What the check against past matchdays found, once the user has run it. */
+    val learned: Learned? = null,
+    /** Players read and players in all while that check runs. */
+    val learning: Pair<Int, Int>? = null,
+    /** Player id to where his value is heading. */
+    val forecasts: Map<String, Forecast> = emptyMap(),
+    val live: Live? = null,
+    val liveError: String? = null,
 )
 
 /** What the view model needs from the phone, so that tests can run it without one. */
@@ -72,6 +85,7 @@ class ScoutViewModel(
     private val reader: HistoryReader,
     private val cache: SnapshotCache,
     private val settings: Settings,
+    private val learner: Learner,
     private val clock: Clock = Clock.systemUTC(),
 ) : ViewModel() {
     var state by mutableStateOf(UiState(loggedIn = api.session != null, alerts = settings.alerts))
@@ -79,6 +93,9 @@ class ScoutViewModel(
     private var job: Job? = null
     private var historyJob: Job? = null
     private var pageJob: Job? = null
+    private var forecastJob: Job? = null
+    private var learnJob: Job? = null
+    private val liveReader = LiveReader(api, clock)
 
     init {
         if (state.loggedIn) work {
@@ -116,7 +133,12 @@ class ScoutViewModel(
         if (state.trading) return
         settings.league = league.id
         historyJob?.cancel()
-        state = state.copy(league = league, snapshot = null, fresh = false, history = null, historyNote = null)
+        learnJob?.cancel()
+        forecastJob?.cancel()
+        state = state.copy(
+            league = league, snapshot = null, fresh = false, history = null, historyNote = null,
+            learned = null, learning = null, forecasts = emptyMap(), live = null, liveError = null,
+        )
         work {
             showSaved(league.id)
             load()
@@ -124,7 +146,7 @@ class ScoutViewModel(
     }
 
     fun logout() {
-        listOf(job, historyJob, pageJob).forEach { it?.cancel() }
+        listOf(job, historyJob, pageJob, forecastJob, learnJob).forEach { it?.cancel() }
         api.logout()
         cache.forget((state.leagues.map { it.id } + listOfNotNull(settings.league)).distinct())
         settings.league = null
@@ -138,7 +160,9 @@ class ScoutViewModel(
         pageJob?.cancel()
         pageJob = viewModelScope.launch {
             guarded {
-                state = state.copy(page = scout.page(snapshot, player))
+                val page = scout.page(snapshot, player)
+                val forecast = withContext(Dispatchers.Default) { learner.forecast(snapshot.league.competitionId, page) }
+                state = state.copy(page = page, forecasts = if (forecast == null) state.forecasts else state.forecasts + (player to forecast))
                 // Players outside the market and the squad only have an estimate until someone looks.
                 val candidate = state.snapshot?.candidates?.find { it.player.id == player } ?: return@guarded
                 if (candidate.card.estimated) {
@@ -229,8 +253,9 @@ class ScoutViewModel(
     }
 
     private suspend fun show(snapshot: Snapshot, learn: Boolean = true) {
-        state = state.copy(snapshot = snapshot, fresh = true)
+        state = state.copy(snapshot = snapshot, fresh = true, learned = learner.report(snapshot.league.competitionId))
         cache.write(snapshot)
+        forecast()
         if (learn) learn()
     }
 
@@ -238,8 +263,53 @@ class ScoutViewModel(
         // Another account may have used this phone for the same league.
         val saved = cache.read(league)?.takeIf { it.userId == api.session?.userId } ?: return
         val snapshot = withContext(Dispatchers.Default) { scout.assemble(saved) }
-        state = state.copy(league = saved.league, snapshot = snapshot, fresh = false)
+        state = state.copy(league = saved.league, snapshot = snapshot, fresh = false, learned = learner.report(saved.league.competitionId))
     }
+
+    private fun forecast() {
+        val snapshot = state.snapshot ?: return
+        forecastJob?.cancel()
+        forecastJob = viewModelScope.launch {
+            guarded {
+                // Not inside the copy: `state` there is read before the wait, and writing it back undoes what happened since.
+                val forecasts = learner.forecasts(snapshot)
+                state = state.copy(forecasts = state.forecasts + forecasts)
+            }
+        }
+    }
+
+    /** Checks score and value forecast against the past, and scores everyone again if that found better weights. */
+    fun checkAgainstPast() {
+        val snapshot = state.snapshot ?: return
+        if (learnJob?.isActive == true || !state.fresh) return
+        state = state.copy(learning = 0 to snapshot.candidates.size)
+        learnJob = viewModelScope.launch {
+            guarded {
+                val learned = learner.learn(snapshot) { done, all ->
+                    viewModelScope.launch { if (state.learning != null) state = state.copy(learning = done to all) }
+                }
+                // The market may have been read again in the meantime.
+                val now = state.snapshot ?: snapshot
+                val scored = withContext(Dispatchers.Default) { scout.assemble(now.saved) }
+                state = state.copy(learned = learned, snapshot = if (state.snapshot === now) scored else state.snapshot)
+                forecast()
+            }
+            state = state.copy(learning = null)
+        }
+    }
+
+    /** Returns once done, so that whoever shows the matchday decides how often it is worth asking. */
+    suspend fun readLive() = viewModelScope.launch {
+        val league = state.league ?: return@launch
+        try {
+            val live = liveReader.read(league)
+            if (state.league?.id == league.id) state = state.copy(live = live, liveError = null)
+        } catch (e: AuthException) {
+            state = UiState(loggedIn = false, error = e.message, alerts = settings.alerts)
+        } catch (e: IOException) {
+            state = state.copy(liveError = e.message ?: "No connection to Kickbase.")
+        }
+    }.join()
 
     /** In the background: the lists are useful without it, and the first time it takes a while. */
     private fun learn() {

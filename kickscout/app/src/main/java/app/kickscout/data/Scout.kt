@@ -1,6 +1,7 @@
 package app.kickscout.data
 
 import app.kickscout.score.BestEleven
+import app.kickscout.score.Factor
 import app.kickscout.score.Fixture
 import app.kickscout.score.PlayedMatch
 import app.kickscout.score.PlayerFacts
@@ -60,6 +61,13 @@ data class Snapshot(
     val clubs get() = saved.clubs
 }
 
+/** The matchday between its first kick-off and its last final whistle, if there is one. Postponed matches do not stretch it. */
+fun Snapshot.running(now: Instant): Int? = clubs.matches.groupBy { it.day }.entries.find { (_, list) ->
+    val kickoffs = list.mapNotNull { try { Instant.parse(it.kickoff) } catch (_: DateTimeParseException) { null } }.sorted()
+    val first = kickoffs.firstOrNull() ?: return@find false
+    now >= first && now < kickoffs.last { it < first.plusSeconds(4 * 86400) }.plusSeconds(9000)
+}?.key
+
 /** The next matchday that has not begun. */
 data class Matchday(val day: Int, val kickoff: Instant)
 
@@ -79,6 +87,13 @@ class Saved(
     val details: Map<String, PlayerFacts>, val gaps: Int,
 )
 
+/** Null for a match that is not over. */
+internal fun PerformanceMatchDto.played(): PlayedMatch? {
+    if (matchStatus and 2 == 0) return null
+    val part = when (role) { 5 -> Role.START; 3 -> Role.SUB; 4 -> Role.BENCH; else -> Role.ABSENT }
+    return PlayedMatch(day, part, minutes?.filter(Char::isDigit)?.toIntOrNull() ?: 0, points, date() ?: 0)
+}
+
 /** What the player's own page shows beyond his score. */
 data class PlayerPage(
     val profile: PlayerDto?, val seasons: List<SeasonDto>, val values: List<ValuePointDto>, val transfers: List<PlayerTransferDto>,
@@ -86,7 +101,11 @@ data class PlayerPage(
     val clubs: Map<String, String>,
 )
 
-class Scout(private val api: KickbaseApi, private val clock: Clock = Clock.systemUTC()) {
+class Scout(
+    private val api: KickbaseApi, private val clock: Clock = Clock.systemUTC(),
+    /** Learned weights of the score for a competition, null while there are none. */
+    private val weights: (String) -> Map<Factor, Double>? = { null },
+) {
 
     /** With [previous], only what a trade can change is read again. */
     suspend fun load(league: LeagueDto, previous: Snapshot? = null): Snapshot = coroutineScope {
@@ -139,7 +158,8 @@ class Scout(private val api: KickbaseApi, private val clock: Clock = Clock.syste
                 TeamForm(it.teamId, it.points, it.matches, it.goalDifference, values[it.teamId] ?: typicalValue)
             },
         )
-        val scorer = Scorer(PriceCurve(facts.values.toList()), strength)
+        val curve = PriceCurve(facts.values.toList())
+        val scorer = weights(saved.league.competitionId)?.let { Scorer(curve, strength, it) } ?: Scorer(curve, strength)
         val fixtures = upcoming(clubs.matches, at, names(clubs))
 
         val counts = squad.values.groupingBy { it.position }.eachCount()
@@ -266,10 +286,7 @@ class Scout(private val api: KickbaseApi, private val clock: Clock = Clock.syste
         // By date and not "the last season": for a newcomer the last one on file is a year old.
         .flatMap { it.matches }.filter { it.matchStatus and FINISHED != 0 && it.kickoff >= seasonStart }
         .sortedBy { it.kickoff }
-        .map {
-            val role = when (it.role) { 5 -> Role.START; 3 -> Role.SUB; 4 -> Role.BENCH; else -> Role.ABSENT }
-            PlayedMatch(it.day, role, it.minutes?.filter(Char::isDigit)?.toIntOrNull() ?: 0, it.points)
-        }
+        .mapNotNull { it.played() }
 
     private fun upcoming(matches: List<MatchDto>, now: Instant, team: (String) -> String): Map<String, List<Fixture>> {
         // Late in the season whole matchdays share one provisional kick-off, hence the second key.

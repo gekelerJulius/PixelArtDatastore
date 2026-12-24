@@ -129,7 +129,7 @@ data class TableRowDto(
     @SerialName("gd") val goalDifference: Int = 0,
 )
 
-@Serializable data class MatchdaysDto(@SerialName("it") val days: List<MatchdayDto> = emptyList())
+@Serializable data class MatchdaysDto(@SerialName("day") val current: Int? = null, @SerialName("it") val days: List<MatchdayDto> = emptyList())
 @Serializable data class MatchdayDto(val day: Int = 0, @SerialName("it") val matches: List<MatchDto> = emptyList())
 @Serializable
 data class MatchDto(
@@ -141,6 +141,10 @@ data class MatchDto(
     @SerialName("t2sy") val awaySymbol: String = "",
     /** 0 is not kicked off, 2 is finished. */
     @SerialName("st") val status: Int = 0,
+    @SerialName("t1g") val homeGoals: Int? = null,
+    @SerialName("t2g") val awayGoals: Int? = null,
+    /** For example `45+2`. */
+    @SerialName("mtd") val minute: String? = null,
 )
 
 @Serializable
@@ -208,6 +212,8 @@ data class PerformanceMatchDto(
     @SerialName("t2") val away: String = "",
     @SerialName("t1g") val homeGoals: Int? = null,
     @SerialName("t2g") val awayGoals: Int? = null,
+    /** His club then; left out when he was not in the squad. */
+    @SerialName("pt") val team: String? = null,
 )
 
 @Serializable data class ValueHistoryDto(@SerialName("it") val points: List<ValuePointDto> = emptyList())
@@ -240,8 +246,31 @@ data class OverviewDto(
 @Serializable
 data class RankedDto(
     @SerialName("i") val id: String = "",
+    @SerialName("n") val name: String = "",
     @SerialName("sp") val points: Int = 0,
+    @SerialName("mdp") val matchdayPoints: Int = 0,
     @SerialName("tv") val teamValue: Amount = 0,
+)
+
+/** One manager's matchday. */
+@Serializable
+data class TeamCenterDto(
+    @SerialName("us") val users: List<TeamCenterUserDto> = emptyList(),
+    @SerialName("lp") val players: List<LivePlayerDto> = emptyList(),
+)
+@Serializable
+data class TeamCenterUserDto(
+    @SerialName("i") val id: String = "",
+    @SerialName("mdp") val matchdayPoints: Int? = null,
+    @SerialName("pa") val pointsAllowed: Boolean? = null,
+)
+@Serializable
+data class LivePlayerDto(
+    @SerialName("i") val id: String = "",
+    @SerialName("n") val name: String = "",
+    @SerialName("p") val points: Int? = null,
+    @SerialName("mst") val matchStatus: Int = 0,
+    @SerialName("ictp") val captain: Boolean = false,
 )
 
 /** One manager's side of a transfer, newest first, 25 to a page, reaching back across seasons. */
