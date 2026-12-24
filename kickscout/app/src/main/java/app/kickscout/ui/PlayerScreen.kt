@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -43,18 +42,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.kickscout.data.Candidate
 import app.kickscout.data.PerformanceMatchDto
 import app.kickscout.data.PlayerPage
-import coil3.compose.AsyncImage
+import app.kickscout.data.gain
 import kotlin.math.roundToInt
 
-private const val IMAGES = "https://kickbase.b-cdn.net/"
 private val PAGES = listOf("Score", "Matches", "Value", "Transfers")
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -93,8 +89,8 @@ fun PlayerScreen(
         },
         bottomBar = {
             if (action != null) Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainer).navigationBarsPadding()) {
-                Button({ trading = true }, Modifier.fillMaxWidth().padding(16.dp, 10.dp), enabled = !state.trading) {
-                    Text(if (state.trading) "Sending…" else action)
+                Button({ trading = true }, Modifier.fillMaxWidth().padding(16.dp, 10.dp), enabled = state.fresh && !state.trading) {
+                    Text(if (state.trading) "Sending…" else if (!state.fresh) "Updating first…" else action)
                 }
             }
         },
@@ -102,7 +98,7 @@ fun PlayerScreen(
     ) { insets ->
         // Everything scrolls: a fixed header would leave small phones half a screen.
         Column(Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState())) {
-            Hero(candidate, state.page, selling)
+            Hero(candidate, state.page, selling, state.history?.owners?.get(player.id)?.takeIf { !it.me }?.name)
             PrimaryScrollableTabRow(section, edgePadding = 0.dp, containerColor = Color.Transparent) {
                 PAGES.forEachIndexed { i, title ->
                     Tab(
@@ -115,7 +111,7 @@ fun PlayerScreen(
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 val page = state.page
                 when {
-                    section == 0 -> ScoreSection(candidate, selling)
+                    section == 0 -> ScoreSection(candidate, selling, remember(snapshot, candidate) { if (candidate.owned == null) snapshot.gain(candidate) else null })
                     page == null -> Text("Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     section == 1 -> MatchesSection(page)
                     section == 2 -> ValueSection(page)
@@ -130,18 +126,14 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun Hero(candidate: Candidate, page: PlayerPage?, selling: Boolean) {
+private fun Hero(candidate: Candidate, page: PlayerPage?, selling: Boolean, owner: String?) {
     val player = candidate.player
     val profile = page?.profile
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         Modifier.fillMaxWidth().padding(16.dp, 4.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
-        AsyncImage(
-            profile?.image?.let { IMAGES + it }, null,
-            Modifier.size(84.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest),
-            contentScale = ContentScale.Crop,
-        )
+        Photo(player, 84.dp, profile?.image ?: player.image, RoundedCornerShape(14.dp))
         Column(Modifier.weight(1f)) {
             Text(money(player.marketValue), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
@@ -149,7 +141,8 @@ private fun Hero(candidate: Candidate, page: PlayerPage?, selling: Boolean) {
                     POSITIONS[player.position], profile?.teamName?.ifEmpty { null } ?: player.team, profile?.shirtNumber?.let { "#$it" },
                 ).joinToString(" · "),
             )
-            note(candidate, selling)?.let { Text(it, color = quiet, style = MaterialTheme.typography.bodySmall) }
+            candidate.listing?.expiresAt?.let { TimeLeft(it) }
+            note(candidate, selling, owner)?.let { Text(it, color = quiet, style = MaterialTheme.typography.bodySmall) }
             (profile?.statusText ?: player.statusText)?.ifBlank { null }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
         ScoreBadge(candidate, selling)
@@ -176,11 +169,15 @@ private fun Stat(label: String, value: String) = Column {
 }
 
 @Composable
-private fun ScoreSection(candidate: Candidate, selling: Boolean) {
+private fun ScoreSection(candidate: Candidate, selling: Boolean, gain: Int?) {
     val card = candidate.card
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     if (card.estimated) Text("Estimate: his match history is not loaded yet.", color = quiet)
     card.fairPrice?.let { Text("Players with his points usually cost about ${money(it)}.") }
+    if (gain != null) Text(
+        if (gain > 0) "With him, your best eleven would score about $gain points more per match." else "He would not make your best eleven right now.",
+        fontWeight = FontWeight.Medium,
+    )
     card.factors.forEach { part ->
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row {

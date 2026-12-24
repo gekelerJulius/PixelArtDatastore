@@ -31,6 +31,7 @@ class MemoryFiles : TextStore {
     val files = mutableMapOf<String, String>()
     override fun read(name: String) = files[name]
     override fun write(name: String, text: String) { files[name] = text }
+    override fun delete(name: String) { files -= name }
 }
 
 /**
@@ -76,6 +77,8 @@ class FakeKickbase : Dispatcher() {
     val bids = java.util.concurrent.ConcurrentHashMap<Int, Long>()
     val sold = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
     val listed = java.util.Collections.synchronizedSet(mutableSetOf(squad[3].id))
+    /** The line-up as set: the user forgot to replace anybody and leaves one place empty. */
+    @Volatile var lineup: List<String> = squad.filter { it.pos < 4 }.map { "${it.id}" }.take(10)
     /** What the next write gets instead of a success. */
     @Volatile var nextWrite: MockResponse? = null
 
@@ -125,6 +128,11 @@ class FakeKickbase : Dispatcher() {
                 """{"dt":"2025-07-01T00:00:00Z","b":50000000,"us":[{"i":"42","n":"me"},${(1..5).joinToString { """{"i":"$it","n":"Rival $it "}""" }}]}""",
             )
             path.endsWith("/ranking") -> ok("""{"us":[${(listOf(42) + (1..5)).joinToString { """{"i":"$it","sp":${9000 + it * 37},"tv":${120_000_000 + it * 1_000_000}}""" }}]}""")
+            path.contains("/managers/") && path.endsWith("/squad") -> {
+                val manager = path.split("/")[5].toInt()
+                val his = if (manager == 42) squad else players.filter { it !in squad && it !in market && it.id % 6 == manager }.take(14)
+                ok("""{"u":"$manager","it":[${his.joinToString { """{"pi":"${it.id}","pn":"${it.name}"}""" }}]}""")
+            }
             path.endsWith("/transfer") -> {
                 val manager = path.split("/")[5].toInt()
                 val start = request.url.queryParameter("start")!!.toInt()
@@ -138,7 +146,7 @@ class FakeKickbase : Dispatcher() {
                     bids[p.id]?.let { ""","uoid":"b${p.id}","uop":$it""" }.orEmpty()
                 common(p, ""","fn":"Max","prc":${if (i == 0) p.value * 3 / 2 else p.value},"exs":${3600 * (i + 2)}$seller""")
             }}]}""")
-            path.endsWith("/squad") -> ok("""{"it":[${squad.filter { it.id !in sold }.joinToString { common(it, ""","mvgl":${it.week * 3},"tfhmvt":${it.week / 7}""") }}]}""")
+            path.endsWith("/squad") -> ok("""{"it":[${squad.filter { it.id !in sold }.joinToString { common(it, ""","mvgl":${it.week * 3},"tfhmvt":${it.week / 7}${lineup.indexOf("${it.id}").let { slot -> if (slot < 0) "" else ""","lo":$slot""" }}""") }}]}""")
             path.endsWith("/performance") -> ok(performance(player!!))
             path.endsWith("/marketvalue/365") -> ok("""{"it":[${(TODAY - 364..TODAY).joinToString { """{"dt":$it,"mv":${valueOn(player!!, it)}}""" }}]}""")
             "/marketvalue/" in path -> ok("""{"it":[${(0..10).joinToString { """{"dt":${20400 + it},"mv":${player!!.value - (10 - it) * 1000}}""" }}]}""")
@@ -157,6 +165,7 @@ class FakeKickbase : Dispatcher() {
             method == "POST" && (path.endsWith("/sell") || path.endsWith("/accept")) -> sold += id!!
             method == "POST" && path.endsWith("/market") -> listed += Regex("\"pi\":\"(\\d+)\"").find(body)!!.groupValues[1].toInt()
             method == "DELETE" && id != null -> listed -= id
+            path.endsWith("/lineup") -> lineup = Regex("\"(\\d+)\"").findAll(body).map { it.groupValues[1] }.toList()
         }
         return MockResponse(code = 204)
     }

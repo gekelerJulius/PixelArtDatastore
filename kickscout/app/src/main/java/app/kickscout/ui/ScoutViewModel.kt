@@ -14,12 +14,17 @@ import app.kickscout.data.PlayerPage
 import app.kickscout.data.RefusedException
 import app.kickscout.data.Scout
 import app.kickscout.data.Snapshot
+import app.kickscout.data.SnapshotCache
 import app.kickscout.data.UncertainException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 
 data class UiState(
     val loggedIn: Boolean,
@@ -28,6 +33,8 @@ data class UiState(
     val leagues: List<LeagueDto> = emptyList(),
     val league: LeagueDto? = null,
     val snapshot: Snapshot? = null,
+    /** False while [snapshot] is the one saved last time: good to look at, too old to trade on. */
+    val fresh: Boolean = false,
     val history: LeagueHistory? = null,
     /** What the history is up to while there is none, or why there is none. */
     val historyNote: String? = null,
@@ -38,35 +45,46 @@ data class UiState(
     val trading: Boolean = false,
     /** Outcome of the last trade, shown once. */
     val message: String? = null,
+    val alerts: Boolean = false,
 )
 
-sealed interface Trade {
-    val player: String
+/** What the view model needs from the phone, so that tests can run it without one. */
+interface Settings {
+    var league: String?
+    var alerts: Boolean
+}
 
-    data class Bid(override val player: String, val price: Long) : Trade
-    data class WithdrawBid(override val player: String, val offer: String) : Trade
-    data class ListForSale(override val player: String, val price: Long) : Trade
-    data class Unlist(override val player: String) : Trade
-    data class QuickSell(override val player: String) : Trade
-    data class Accept(override val player: String, val offer: String) : Trade
-    data class Decline(override val player: String, val offer: String) : Trade
+/** A change to the user's team that Kickbase is asked for. */
+sealed interface Trade {
+    data class Bid(val player: String, val price: Long) : Trade
+    data class WithdrawBid(val player: String, val offer: String) : Trade
+    data class ListForSale(val player: String, val price: Long) : Trade
+    data class Unlist(val player: String) : Trade
+    data class QuickSell(val player: String) : Trade
+    data class Accept(val player: String, val offer: String) : Trade
+    data class Decline(val player: String, val offer: String) : Trade
+    data class SetLineup(val formation: String, val players: List<String>) : Trade
 }
 
 class ScoutViewModel(
     private val api: KickbaseApi,
     private val scout: Scout,
     private val reader: HistoryReader,
-    private val savedLeague: () -> String?,
-    private val saveLeague: (String) -> Unit,
+    private val cache: SnapshotCache,
+    private val settings: Settings,
+    private val clock: Clock = Clock.systemUTC(),
 ) : ViewModel() {
-    var state by mutableStateOf(UiState(loggedIn = api.session != null))
+    var state by mutableStateOf(UiState(loggedIn = api.session != null, alerts = settings.alerts))
         private set
     private var job: Job? = null
     private var historyJob: Job? = null
     private var pageJob: Job? = null
 
     init {
-        if (state.loggedIn) refresh()
+        if (state.loggedIn) work {
+            settings.league?.let { showSaved(it) }
+            load()
+        }
     }
 
     fun login(email: String, password: String) = work {
@@ -79,17 +97,38 @@ class ScoutViewModel(
         if (!state.trading) work { load() }
     }
 
+    /** Coming back to the app: the market has moved on, the clubs and match histories hardly have. */
+    fun resumed() {
+        val snapshot = state.snapshot ?: return
+        if (state.busy || state.trading || !state.loggedIn) return
+        val now = clock.instant()
+        if (state.fresh && Duration.between(snapshot.loadedAt, now) < Duration.ofMinutes(2)) return
+        val recent = Duration.between(Instant.ofEpochMilli(snapshot.clubs.loadedAt), now) < Duration.ofHours(1)
+        work { if (recent) show(scout.load(snapshot.league, snapshot)) else load() }
+    }
+
+    fun setAlerts(on: Boolean) {
+        settings.alerts = on
+        state = state.copy(alerts = on)
+    }
+
     fun choose(league: LeagueDto) {
         if (state.trading) return
-        saveLeague(league.id)
+        settings.league = league.id
         historyJob?.cancel()
-        state = state.copy(league = league, snapshot = null, history = null, historyNote = null)
-        refresh()
+        state = state.copy(league = league, snapshot = null, fresh = false, history = null, historyNote = null)
+        work {
+            showSaved(league.id)
+            load()
+        }
     }
 
     fun logout() {
         listOf(job, historyJob, pageJob).forEach { it?.cancel() }
         api.logout()
+        cache.forget((state.leagues.map { it.id } + listOfNotNull(settings.league)).distinct())
+        settings.league = null
+        setAlerts(false)
         state = UiState(loggedIn = false)
     }
 
@@ -138,7 +177,7 @@ class ScoutViewModel(
 
     fun trade(trade: Trade) {
         val league = state.league ?: return
-        if (state.trading) return
+        if (state.trading || !state.fresh) return
         job?.cancel()
         state = state.copy(trading = true, busy = true, error = null)
         job = viewModelScope.launch {
@@ -149,8 +188,9 @@ class ScoutViewModel(
             }
             // Even after a failure: an uncertain one is settled by looking.
             if (state.loggedIn) {
-                val fresh = guarded { state = state.copy(snapshot = scout.load(league, state.snapshot)) }
-                if (sent && fresh) learn()
+                val fresh = guarded { show(scout.load(league, state.snapshot), learn = sent) }
+                // Not known to be current any more, so nothing further may be based on it.
+                if (!fresh) state = state.copy(fresh = false)
             }
             state = state.copy(trading = false, busy = false)
         }
@@ -164,6 +204,7 @@ class ScoutViewModel(
         is Trade.QuickSell -> api.quickSell(league, trade.player)
         is Trade.Accept -> api.acceptOffer(league, trade.player, trade.offer)
         is Trade.Decline -> api.declineOffer(league, trade.player, trade.offer)
+        is Trade.SetLineup -> api.setLineup(league, trade.formation, trade.players)
     }
 
     private fun done(trade: Trade) = when (trade) {
@@ -174,16 +215,30 @@ class ScoutViewModel(
         is Trade.QuickSell -> "Sold to Kickbase"
         is Trade.Accept -> "Offer accepted"
         is Trade.Decline -> "Offer declined"
+        is Trade.SetLineup -> "Line-up saved in Kickbase"
     }
 
     private suspend fun load() {
         val leagues = api.leagues()
-        val wanted = state.league?.id ?: savedLeague()
+        val wanted = state.league?.id ?: settings.league
         val league = leagues.find { it.id == wanted } ?: leagues.firstOrNull()
         state = state.copy(leagues = leagues, league = league)
         if (league == null) throw IOException("No classic Kickbase league with a transfer market on this account.")
-        state = state.copy(snapshot = scout.load(league))
-        learn()
+        settings.league = league.id
+        show(scout.load(league))
+    }
+
+    private suspend fun show(snapshot: Snapshot, learn: Boolean = true) {
+        state = state.copy(snapshot = snapshot, fresh = true)
+        cache.write(snapshot)
+        if (learn) learn()
+    }
+
+    private suspend fun showSaved(league: String) {
+        // Another account may have used this phone for the same league.
+        val saved = cache.read(league)?.takeIf { it.userId == api.session?.userId } ?: return
+        val snapshot = withContext(Dispatchers.Default) { scout.assemble(saved) }
+        state = state.copy(league = saved.league, snapshot = snapshot, fresh = false)
     }
 
     /** In the background: the lists are useful without it, and the first time it takes a while. */
@@ -200,7 +255,7 @@ class ScoutViewModel(
                 }
                 state = state.copy(history = history, historyNote = null)
             } catch (e: AuthException) {
-                state = UiState(loggedIn = false, error = e.message)
+                state = UiState(loggedIn = false, error = e.message, alerts = settings.alerts)
             } catch (e: IOException) {
                 state = state.copy(historyNote = "Could not read the past transfers: ${e.message}")
             }
@@ -222,7 +277,7 @@ class ScoutViewModel(
             block()
             return true
         } catch (e: AuthException) {
-            state = if (state.loggedIn) UiState(loggedIn = false, error = e.message) else state.copy(error = e.message)
+            state = if (state.loggedIn) UiState(loggedIn = false, error = e.message, alerts = settings.alerts) else state.copy(error = e.message)
         } catch (e: RefusedException) {
             state = state.copy(message = "Not done: ${e.message}")
         } catch (e: UncertainException) {

@@ -17,6 +17,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,7 +28,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import app.kickscout.data.Candidate
 import app.kickscout.data.Listing
@@ -80,7 +87,7 @@ private fun Bidding(candidate: Candidate, listing: Listing, state: UiState, ask:
             candidate.card.fairPrice?.let { "\nHis points are usually worth about ${money(it)}" }.orEmpty(),
         color = quiet,
     )
-    AmountField(text, amount, "Your bid") { text = it }
+    AmountField(text, "Your bid") { text = it }
 
     if (model != null) {
         val chances = remember(model, player.id) { listOf(0.5, 0.8, 0.9).map { it to model.priceFor(it, player.marketValue, trend) } }
@@ -93,6 +100,12 @@ private fun Bidding(candidate: Candidate, listing: Listing, state: UiState, ask:
             val chance = remember(model, amount) { model.chance(amount, player.marketValue, trend) }
             Text("About ${percentage(chance)} chance to win", style = MaterialTheme.typography.titleMedium)
         }
+        // From a sure loss to nearly sure; whoever wants to go beyond that types it.
+        val top = maxOf(chances.last().second ?: 0, player.marketValue * 12 / 10).coerceAtMost(highest)
+        Slider(
+            amount.coerceIn(lowest, top).toFloat(), { text = "${(it.toLong() / 10_000 * 10_000).coerceIn(lowest, top)}" },
+            Modifier.semantics { contentDescription = "Your bid" }, valueRange = lowest.toFloat()..top.toFloat(),
+        )
         Text(evidence(model), style = MaterialTheme.typography.bodySmall, color = quiet)
     } else {
         Text(
@@ -164,7 +177,7 @@ private fun Selling(candidate: Candidate, owned: Owned, ask: (Question) -> Unit)
             Text("Take off the market")
         }
     } else {
-        AmountField(text, amount, "Asking price") { text = it }
+        AmountField(text, "Asking price") { text = it }
         if (amount < lowest) Text("Kickbase asks for at least ${exactMoney(lowest)}.", color = MaterialTheme.colorScheme.error)
         Button(
             { ask(Question("List for ${exactMoney(amount)}?", "The others can then make offers for ${player.name}. You decide whether to accept.", "List", Trade.ListForSale(player.id, amount))) },
@@ -187,11 +200,32 @@ private fun Selling(candidate: Candidate, owned: Owned, ask: (Question) -> Unit)
 }
 
 @Composable
-private fun AmountField(text: String, amount: Long, label: String, onChange: (String) -> Unit) = OutlinedTextField(
+private fun AmountField(text: String, label: String, onChange: (String) -> Unit) = OutlinedTextField(
     text, { onChange(it.filter(Char::isDigit).take(10)) }, Modifier.fillMaxWidth(), label = { Text(label) }, prefix = { Text("€") },
-    supportingText = { Text(exactMoney(amount)) }, singleLine = true,
+    singleLine = true, visualTransformation = Thousands,
     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
 )
+
+/** Shows 1234567 as 1,234,567 while the text itself stays plain digits. */
+internal object Thousands : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val digits = text.length
+        fun shown(offset: Int) = offset + (1..offset).count { it < digits && (digits - it) % 3 == 0 }
+        val out = buildString {
+            text.forEachIndexed { i, c ->
+                append(c)
+                if (i + 1 < digits && (digits - i - 1) % 3 == 0) append(',')
+            }
+        }
+        return TransformedText(
+            AnnotatedString(out),
+            object : OffsetMapping {
+                override fun originalToTransformed(offset: Int) = shown(offset)
+                override fun transformedToOriginal(offset: Int) = (0..digits).first { shown(it) >= offset }
+            },
+        )
+    }
+}
 
 /** No "100%": somebody can always bid more. */
 private fun percentage(chance: Double) = "${(chance * 100).roundToInt().coerceIn(1, 97)}%"

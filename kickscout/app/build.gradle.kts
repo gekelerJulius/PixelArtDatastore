@@ -15,8 +15,8 @@ android {
         applicationId = "app.kickscout"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "3.0"
     }
     signingConfigs {
         // Committed on purpose: with a per-machine debug key, an APK built elsewhere cannot be
@@ -50,10 +50,12 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp-coroutines:5.2.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("androidx.work:work-runtime-ktx:2.10.5")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("androidx.work:work-testing:2.10.5")
     testImplementation("com.squareup.okhttp3:mockwebserver3:5.2.1")
     testImplementation("org.robolectric:robolectric:4.16")
     testImplementation("io.github.takahirom.roborazzi:roborazzi:1.51.0")

@@ -95,6 +95,9 @@ class KickbaseApi(
     suspend fun managerTransfers(league: String, manager: String, start: Int) =
         get("v4/leagues/$league/managers/$manager/transfer?start=$start", ManagerTransfersDto.serializer()).items
 
+    suspend fun managerSquad(league: String, manager: String) =
+        get("v4/leagues/$league/managers/$manager/squad", ManagerSquadDto.serializer()).items.map { it.id }
+
     // --- Everything below changes the user's account. The calls are the ones Kickbase's web client makes. ---
 
     /** Also replaces an earlier bid of the user's on the same player. */
@@ -114,6 +117,9 @@ class KickbaseApi(
         write("POST", "v4/leagues/$league/market/$player/offers/$offer/accept")
     suspend fun declineOffer(league: String, player: String, offer: String) =
         write("POST", "v4/leagues/$league/market/$player/offers/$offer/decline")
+    /** Replaces the whole line-up. */
+    suspend fun setLineup(league: String, formation: String, players: List<String>) =
+        write("POST", "v4/leagues/$league/lineup", json.encodeToString(LineupRequest.serializer(), LineupRequest(formation, players)))
     suspend fun watch(league: String, player: String, on: Boolean) =
         write(if (on) "POST" else "DELETE", "v4/leagues/$league/scoutedplayers/$player")
 

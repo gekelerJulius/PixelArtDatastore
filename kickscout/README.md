@@ -1,7 +1,13 @@
 # KickScout
 
 An unofficial Android app for Kickbase. It rates every player from 0 to 100, estimates what a bid has
-to be to win him, and places bids and sales, each only after a confirmation.
+to be to win him, and places bids, sales and line-ups, each only after a confirmation.
+
+- **Today**: offers, line-up and budget problems, bids that will probably lose, and affordable
+  transfers ranked by the points they add to your best eleven
+- **Buy** and **Find**: the market and every player, sorted and filtered
+- **Team**: the best line-up for the next match, which can be saved to Kickbase, and who to sell
+- **Rivals**: ranking, estimated cash, bidding habits and squads
 
 This is a self-contained Gradle project. It shares nothing with the rest of the repository.
 
@@ -40,9 +46,17 @@ weekly trend are used only if they predicted your league's earlier auctions bett
 
 Listings by other managers have no win chance: the seller decides.
 
-## Bids and sales
+## What the phone keeps
 
-A bid or sale is sent once and never repeated by itself. If the answer gets lost, the app says so and
+The last refresh of each league is saved, so the app opens with it and updates in the background.
+Trading is blocked until that update is through. Logging out deletes it. The password is never stored.
+
+Alerts are off until switched on. Then a background job reads the league about every two hours. Android
+decides the exact moment, so an auction can end between two checks.
+
+## Bids, sales and line-ups
+
+A bid, sale or line-up is sent once and never repeated by itself. If the answer gets lost, the app says so and
 reloads, because a second attempt could sell or pay twice. The endpoints come from Kickbase's web
 client. The tests run them against a fake server, not against Kickbase.
 

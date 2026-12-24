@@ -21,17 +21,23 @@ import java.time.format.DateTimeParseException
 import java.util.concurrent.atomic.AtomicInteger
 
 data class Rival(
-    val name: String, val me: Boolean, val points: Int, val teamValue: Long,
+    val id: String, val name: String, val me: Boolean, val points: Int, val teamValue: Long,
     /** Start money minus purchases plus sales: bonuses are invisible, so usually a little too low. */
     val money: Long,
     val auctionsWon: Int, val medianPremium: Double?,
+    /** Ids of his players; empty when Kickbase did not say. */
+    val squad: List<String>,
 )
 
-data class LeagueHistory(val rivals: List<Rival>, val model: BidModel?, val auctions: Int)
+data class LeagueHistory(val rivals: List<Rival>, val model: BidModel?, val auctions: Int) {
+    /** Player id to the manager who has him. */
+    val owners = rivals.flatMap { rival -> rival.squad.map { it to rival } }.toMap()
+}
 
 interface TextStore {
     fun read(name: String): String?
     fun write(name: String, text: String)
+    fun delete(name: String)
 }
 
 class FileStore(private val folder: File) : TextStore {
@@ -41,6 +47,7 @@ class FileStore(private val folder: File) : TextStore {
         val temporary = File(folder, "$name.tmp").apply { writeText(text) }
         if (!temporary.renameTo(File(folder, name))) throw IOException("Could not save $name")
     }
+    override fun delete(name: String) { File(folder, name).delete() }
 }
 
 /** Transfers and past market values never change, so each is fetched once and kept on the phone. */
@@ -73,6 +80,10 @@ class HistoryReader(private val api: KickbaseApi, private val store: TextStore, 
         // One manager missing would turn his purchases into "nobody bid", so a failure here ends the read.
         val transfers = overview.managers.map { manager ->
             async { manager.id to transfers(league.id, manager.id, old.transfers[manager.id].orEmpty(), since) }
+        }.awaitAll().toMap()
+
+        val squads = overview.managers.map { manager ->
+            async { manager.id to try { api.managerSquad(league.id, manager.id) } catch (_: IOException) { emptyList() } }
         }.awaitAll().toMap()
 
         val purchases = transfers.flatMap { (manager, list) ->
@@ -119,10 +130,11 @@ class HistoryReader(private val api: KickbaseApi, private val store: TextStore, 
         val rivals = overview.managers.map { manager ->
             val season = transfers.getValue(manager.id).filter { it.date >= overview.seasonStart }
             Rival(
-                manager.name.trim(), manager.id == me, ranking[manager.id]?.points ?: 0, ranking[manager.id]?.teamValue ?: 0,
+                manager.id, manager.name.trim(), manager.id == me, ranking[manager.id]?.points ?: 0, ranking[manager.id]?.teamValue ?: 0,
                 overview.startBudget + season.sumOf { if (it.type == SOLD) it.price else if (it.type == BOUGHT) -it.price else 0L },
                 won[manager.id]?.size ?: 0,
                 won[manager.id]?.map { (it.price!! - it.marketValue) * 100.0 / it.marketValue }?.sorted()?.let { it[it.size / 2] },
+                squads[manager.id].orEmpty(),
             )
         }.sortedByDescending { it.points }
         LeagueHistory(rivals, model, evidence.count { it.rivalBidKnown })

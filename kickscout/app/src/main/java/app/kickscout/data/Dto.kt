@@ -80,6 +80,7 @@ data class MarketPlayerDto(
     @SerialName("uop") val myOffer: Amount? = null,
     @SerialName("uoid") val myOfferId: String? = null,
     @SerialName("prob") val probability: Int? = null,
+    @SerialName("pim") val image: String? = null,
     /** Bids on this listing. Others' bids are only filled in for the user's own listings. */
     @SerialName("ofs") val offers: List<OfferDto> = emptyList(),
 ) {
@@ -112,6 +113,9 @@ data class SquadPlayerDto(
     @SerialName("mvgl") val profit: Amount? = null,
     @SerialName("iotm") val onMarket: Boolean = false,
     @SerialName("prob") val probability: Int? = null,
+    @SerialName("pim") val image: String? = null,
+    /** His slot in the user's line-up, 0 being the goalkeeper; left out for the bench. */
+    @SerialName("lo") val lineupSlot: Int? = null,
 )
 
 @Serializable data class TableDto(@SerialName("it") val items: List<TableRowDto> = emptyList())
@@ -253,5 +257,10 @@ data class ManagerTransferDto(
     @SerialName("othnm") val otherManager: String? = null,
 )
 
+@Serializable data class ManagerSquadDto(@SerialName("it") val items: List<ManagedPlayerDto> = emptyList())
+@Serializable data class ManagedPlayerDto(@SerialName("pi") val id: String = "")
+
+/** [players] goalkeeper first, then defenders, midfielders and forwards, as many as the formation says. */
+@Serializable data class LineupRequest(@SerialName("type") val formation: String, val players: List<String>)
 @Serializable data class BidRequest(val price: Long)
 @Serializable data class ListingRequest(@SerialName("pi") val playerId: String, @SerialName("prc") val price: Long)

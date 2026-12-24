@@ -1,5 +1,6 @@
 package app.kickscout.score
 
+import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -27,8 +28,10 @@ enum class Factor(val label: String, val weight: Double) {
     FORM("Recent form", 0.07),
 }
 
+@Serializable
 enum class Role { START, SUB, BENCH, ABSENT }
 
+@Serializable
 data class PlayedMatch(val day: Int, val role: Role, val minutes: Int, val points: Int)
 
 data class Fixture(val day: Int, val opponent: String, val opponentId: String, val home: Boolean)
@@ -38,6 +41,7 @@ data class RatedFixture(val fixture: Fixture, val difficulty: Int)
 
 data class TeamForm(val id: String, val points: Int, val matches: Int, val goalDifference: Int, val squadValue: Long)
 
+@Serializable
 data class PlayerFacts(
     val id: String,
     val name: String,
@@ -56,6 +60,8 @@ data class PlayerFacts(
     val probability: Int? = null,
     /** This season's finished matches, oldest first; null while they have not been fetched. */
     val history: List<PlayedMatch>? = null,
+    /** Path below Kickbase's image host. */
+    val image: String? = null,
 )
 
 data class FactorScore(val factor: Factor, val value: Int, val reason: String)

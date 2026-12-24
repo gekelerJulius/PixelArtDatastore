@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- No backup: the only thing stored is a login token, and its Keystore key does not travel. -->
+    <!-- No backup: the login token cannot travel without its Keystore key, and the rest is a cache. -->
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

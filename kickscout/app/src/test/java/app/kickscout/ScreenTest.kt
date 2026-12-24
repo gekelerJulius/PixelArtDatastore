@@ -20,9 +20,12 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.geometry.Offset
 import app.kickscout.data.Scout
+import app.kickscout.data.SnapshotCache
 import app.kickscout.ui.App
 import app.kickscout.ui.KickScoutTheme
 import app.kickscout.ui.ScoutViewModel
+import app.kickscout.ui.Settings
+import app.kickscout.ui.Trade
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.RoborazziTaskType
@@ -30,6 +33,8 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import mockwebserver3.MockResponse
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -46,6 +51,12 @@ import org.robolectric.annotation.GraphicsMode
 class ScreenTest {
     @get:Rule val compose = createComposeRule()
     private val fake = FakeKickbase()
+    private val files = MemoryFiles()
+    private val session = MemoryStore()
+    private val settings = object : Settings {
+        override var league: String? = null
+        override var alerts = false
+    }
 
     @Before fun start() {
         app.kickscout.ui.clock = CAPTURED_AT
@@ -54,8 +65,8 @@ class ScreenTest {
     @After fun stop() = fake.server.close()
 
     private fun launch(dark: Boolean = true): ScoutViewModel {
-        val api = fake.api(MemoryStore())
-        val model = ScoutViewModel(api, Scout(api, CAPTURED_AT), fake.reader(api), { null }, {})
+        val api = fake.api(session)
+        val model = ScoutViewModel(api, Scout(api, CAPTURED_AT), fake.reader(api), SnapshotCache(files), settings, CAPTURED_AT)
         compose.setContent { KickScoutTheme(dark) { App(model) } }
         return model
     }
@@ -90,6 +101,8 @@ class ScreenTest {
         compose.onAllNodesWithText("Log in").onLast().assertIsNotEnabled()
         logIn(model)
         compose.onNodeWithText("Sunday League").assertIsDisplayed()
+        shot("$tag-today")
+        compose.onNodeWithText("Buy").performClick()
         compose.onAllNodes(hasText("for an 80% chance", substring = true))[0].assertIsDisplayed()
         shot("$tag-buy")
         val best = model.state.snapshot!!.buy.first { it.listing!!.seller == null }
@@ -143,7 +156,8 @@ class ScreenTest {
     @Test fun sellingToKickbase() {
         val model = launch()
         logIn(model)
-        compose.onNodeWithText("Sell").performClick()
+        compose.onNodeWithText("Team").performClick()
+        compose.onNodeWithText("Who to sell").performClick()
         shot("dark-sell")
         val target = model.state.snapshot!!.sell.first { it.owned!!.offers.isNotEmpty() }
         open(model, target.player.id)
@@ -159,15 +173,61 @@ class ScreenTest {
         assertEquals(fake.squad.size, model.state.snapshot!!.sell.size)
     }
 
+    @Test fun savingTheLineup() {
+        val model = launch()
+        logIn(model)
+        compose.onNodeWithText("Your line-up has 10 of 11 players").performClick()
+        shot("dark-lineup")
+        compose.onNodeWithText("Use this line-up in Kickbase").performScrollTo().performClick()
+        shot("dark-lineup-confirm")
+        assertEquals(0, fake.writes.size)
+        compose.onNodeWithText("Set line-up").performClick()
+        until { !model.state.trading && fake.writes.isNotEmpty() }
+        val eleven = model.state.snapshot!!.eleven!!
+        val ids = eleven.picks.joinToString(",") { "\"${it.player.id}\"" }
+        assertEquals(listOf("""POST /v4/leagues/77/lineup {"type":"${eleven.formation}","players":[$ids]}"""), fake.writes.toList())
+        compose.onNodeWithText("These eleven are already set in Kickbase.").assertExists()
+    }
+
+    @Test fun opensWithTheLastStateAndTradesOnlyOnceUpdated() {
+        val first = launch()
+        logIn(first)
+        fake.broken = Regex(".") // Offline.
+        val api = fake.api(session)
+        val second = ScoutViewModel(api, Scout(api, CAPTURED_AT), fake.reader(api), SnapshotCache(files), settings, CAPTURED_AT)
+        until { !second.state.busy }
+        assertEquals(first.state.snapshot!!.all.map { it.player to it.card }, second.state.snapshot!!.all.map { it.player to it.card })
+        assertFalse(second.state.fresh)
+        second.trade(Trade.QuickSell(second.state.snapshot!!.sell[0].player.id))
+        assertEquals(0, fake.writes.size)
+        fake.broken = null
+        second.resumed()
+        until { second.state.fresh && !second.state.busy }
+        second.logout()
+        assertTrue(files.files.keys.none { it.startsWith("snapshot") })
+    }
+
+    @Test fun sortingTheMarket() {
+        val model = launch()
+        logIn(model)
+        compose.onNodeWithText("Buy").performClick()
+        compose.onNodeWithText("Best score").performClick()
+        compose.onNodeWithText("Ending first").performClick()
+        val first = model.state.snapshot!!.buy.minBy { it.listing!!.expiresAt!! }.player
+        compose.onAllNodesWithText(first.name)[0].assertIsDisplayed()
+        shot("dark-sorted")
+    }
+
     @Test fun lineupRivalsAndSearch() {
         val model = launch()
         logIn(model)
-        compose.onNodeWithText("Team").performClick()
-        compose.onNodeWithText("Best line-up", substring = true).assertIsDisplayed()
-        shot("dark-lineup")
         compose.onNodeWithText("Rivals").performClick()
         compose.onNodeWithText("me (you)").assertExists()
-        shot("dark-rivals")
+        shot("dark-league")
+        compose.onNodeWithText("Rival 2").performClick()
+        shot("dark-rival")
+        assertTrue(model.state.history!!.rivals.single { it.id == "2" }.squad.isNotEmpty())
+        compose.onNodeWithContentDescription("Back to the league").performClick()
         compose.onNodeWithText("Find").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("zzz")
         compose.onNodeWithText("Nobody matches these filters.").assertIsDisplayed()
@@ -190,6 +250,10 @@ class ScreenTest {
     fun smallPhoneWithLargeText() {
         val model = launch()
         logIn(model)
+        shot("small-today")
+        compose.onNodeWithText("Team").performClick()
+        shot("small-lineup")
+        compose.onNodeWithText("Buy").performClick()
         shot("small-buy")
         open(model, model.state.snapshot!!.buy[1].player.id)
         shot("small-player")
