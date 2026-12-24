@@ -30,11 +30,16 @@ import app.kickscout.ui.KickScoutTheme
 import app.kickscout.ui.ScoutViewModel
 import app.kickscout.ui.Settings
 import app.kickscout.ui.Trade
+import app.kickscout.ui.signedMoney
+import android.Manifest
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.RoborazziTaskType
 import com.github.takahirom.roborazzi.captureRoboImage
 import mockwebserver3.MockResponse
+import java.time.Instant
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,10 +62,17 @@ class ScreenTest {
     private val fake = FakeKickbase()
     private val files = MemoryFiles()
     private val session = MemoryStore()
-    private val settings = object : Settings {
+    private class Memory : Settings {
         override var league: String? = null
         override var alerts = false
+        override val reminders = mutableSetOf<String>()
+        var endsAt: Instant? = null
+        override fun remind(player: String, name: String, ends: Instant?) {
+            endsAt = ends
+            if (ends != null) reminders += player else reminders -= player
+        }
     }
+    private val settings = Memory()
 
     @Before fun start() {
         app.kickscout.ui.clock = CAPTURED_AT
@@ -112,17 +124,17 @@ class ScreenTest {
         compose.onNodeWithText("Sunday League").assertIsDisplayed()
         shot("$tag-today")
         compose.onNodeWithText("Buy").performClick()
-        compose.onAllNodes(hasText("for an 80% chance", substring = true))[0].assertIsDisplayed()
+        compose.onAllNodes(hasContentDescription("has an 80% chance to win", substring = true))[0].assertIsDisplayed()
         shot("$tag-buy")
         val best = model.state.snapshot!!.buy.first { it.listing!!.seller == null }
         compose.onAllNodesWithText(best.player.name)[0].performClick()
         until { model.state.page != null }
-        compose.onNodeWithText("Value for money").assertIsDisplayed()
+        compose.onNodeWithText("Opponents").assertExists()
         shot("$tag-player")
-        compose.onNodeWithText("Matches").performClick()
-        compose.onNodeWithText("Average", substring = false).assertExists()
+        compose.onNodeWithContentDescription("Matches").performClick()
+        compose.onNodeWithText("Per match").assertExists()
         shot("$tag-matches")
-        compose.onNodeWithText("Value").performClick()
+        compose.onNodeWithContentDescription("Value").performClick()
         compose.onNode(hasContentDescription("Market value from", substring = true)).performTouchInput { click(Offset(width * 0.4f, height / 2f)) }
         shot("$tag-value")
         compose.onNodeWithText("Bid").performClick()
@@ -159,14 +171,14 @@ class ScreenTest {
         compose.onNodeWithText("Bid").performClick()
         compose.onNode(hasSetTextAction()).performTextReplacement("12")
         compose.onNodeWithText("Place bid").performScrollTo().assertIsNotEnabled()
-        compose.onNodeWithText("Kickbase takes bids from", substring = true).assertExists()
+        compose.onNode(hasText("€", substring = true) and hasText(" to €", substring = true)).assertExists()
     }
 
     @Test fun sellingToKickbase() {
         val model = launch()
         logIn(model)
         compose.onNodeWithText("Team").performClick()
-        compose.onNodeWithText("Who to sell").performClick()
+        compose.onNodeWithText("Sell").performClick()
         shot("dark-sell")
         val target = model.state.snapshot!!.sell.first { it.owned!!.offers.isNotEmpty() }
         open(model, target.player.id)
@@ -174,7 +186,7 @@ class ScreenTest {
         compose.waitForIdle()
         shot("dark-offers")
         fake.nextWrite = MockResponse(code = 400, body = """{"err":1,"errMsg":"Market is closed"}""")
-        compose.onNodeWithText("Sell to Kickbase now", substring = true).performScrollTo().performClick()
+        compose.onNodeWithText("Sell now ·", substring = true).performScrollTo().performClick()
         compose.onNodeWithText("Sell now").performClick()
         until { !model.state.trading }
         compose.onNodeWithText("Not done: Market is closed").assertIsDisplayed()
@@ -185,17 +197,17 @@ class ScreenTest {
     @Test fun savingTheLineup() {
         val model = launch()
         logIn(model)
-        compose.onNodeWithText("Your line-up has 10 of 11 players").performClick()
+        compose.onNodeWithText("Line-up: 10 of 11").performClick()
         shot("dark-lineup")
-        compose.onNodeWithText("Use this line-up in Kickbase").performScrollTo().performClick()
+        compose.onNodeWithText("Save line-up").performScrollTo().performClick()
         shot("dark-lineup-confirm")
         assertEquals(0, fake.writes.size)
-        compose.onNodeWithText("Set line-up").performClick()
+        compose.onNodeWithText("Save").performClick()
         until { !model.state.trading && fake.writes.isNotEmpty() }
         val eleven = model.state.snapshot!!.eleven!!
         val ids = eleven.picks.joinToString(",") { "\"${it.player.id}\"" }
         assertEquals(listOf("""POST /v4/leagues/77/lineup {"type":"${eleven.formation}","players":[$ids]}"""), fake.writes.toList())
-        compose.onNodeWithText("These eleven are already set in Kickbase.").assertExists()
+        compose.onNodeWithText("Set").assertExists()
     }
 
     @Test fun opensWithTheLastStateAndTradesOnlyOnceUpdated() {
@@ -238,7 +250,7 @@ class ScreenTest {
         compose.onNodeWithContentDescription("Back to the league").performClick()
         compose.onNodeWithText("Find").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("zzz")
-        compose.onNodeWithText("Nobody matches these filters.").assertIsDisplayed()
+        compose.onNodeWithText("Nobody matches").assertIsDisplayed()
         val stranger = model.state.snapshot!!.all.first { it.card.estimated }.player.id
         open(model, stranger)
         until { model.state.snapshot!!.all.none { it.player.id == stranger && it.card.estimated } }
@@ -252,10 +264,9 @@ class ScreenTest {
         val model = launch()
         logIn(model)
         assertTrue(model.state.forecasts.isEmpty())
-        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("How good are the numbers?"))
-        compose.onNodeWithText("How good are the numbers?").performClick()
+        compose.onNodeWithText("Check").performClick()
         shot("dark-record-before")
-        compose.onNodeWithText("Check against the past").performClick()
+        compose.onNodeWithText("Start check").performClick()
         until { model.state.learning == null && model.state.learned != null }
         shot("dark-record")
         val learned = model.state.learned!!
@@ -266,13 +277,13 @@ class ScreenTest {
         val used = model.state.snapshot!!.all.first { it.card.factors.size == 6 }.card.factors.associate { it.factor to it.weight }
         val expected = if (learned.score.adopted) learned.score.weights else used.keys.associateWith { it.weight }
         for ((factor, weight) in expected) assertEquals(weight, used.getValue(factor), 1e-9)
-        compose.onNodeWithContentDescription("Back to Today").performClick()
-        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("yours, worth", substring = true))
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasContentDescription("In your squad, worth", substring = true))
         shot("dark-movers")
         val target = model.state.snapshot!!.buy.first { it.player.id in model.state.forecasts }.player.id
         open(model, target)
-        compose.onNodeWithText("Value").performClick()
-        compose.onNodeWithText("In 3 evenings: about", substring = true).assertExists()
+        compose.onNodeWithContentDescription("Value").performClick()
+        compose.onNodeWithText("In 3 evenings").assertExists()
         shot("dark-forecast")
         assertEquals(null, model.state.learning)
         // The result outlives the app; what was read for it does not.
@@ -311,6 +322,65 @@ class ScreenTest {
         assertEquals(6, model.state.live!!.managers.size)
     }
 
+    @Test fun comparingTwoPlayers() {
+        val model = launch()
+        logIn(model)
+        compose.onNodeWithText("Compare").performClick()
+        compose.onNodeWithText("Pick two players").assertExists()
+        compose.onNodeWithContentDescription("Back").performClick()
+        val first = model.state.snapshot!!.buy.first { it.listing!!.seller == null }
+        open(model, first.player.id)
+        compose.onNodeWithContentDescription("Compare").performClick()
+        compose.onNodeWithText("Choose").performClick()
+        val other = model.state.snapshot!!.all.first { it.card.estimated }.player
+        compose.onNode(hasSetTextAction()).performTextInput(other.name)
+        shot("dark-pick")
+        compose.onAllNodes(hasText(other.name) and !hasSetTextAction()).onLast().performClick()
+        until { model.state.snapshot!!.all.count { it.card.estimated } < fake.players.size - fake.squad.size - fake.market.size }
+        compose.onNode(hasContentDescription("Score: ${first.card.total} against", substring = true)).assertExists()
+        shot("dark-compare")
+    }
+
+    @Test fun profitOfPastSales() {
+        val model = launch()
+        logIn(model)
+        compose.onNodeWithText("Profit").performClick()
+        shot("dark-deals")
+        val deals = model.state.history!!.rivals.single { it.me }.deals
+        assertTrue(deals.size > 5)
+        for (deal in deals) assertEquals(if (deal.player.toInt() % 2 == 0) 0.1 else -0.1, deal.profit.toDouble() / deal.bought, 0.001)
+        compose.onNodeWithText(signedMoney(deals.sumOf { it.profit })).assertExists()
+    }
+
+    @Test fun reminderBeforeAnAuctionEnds() {
+        shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val model = launch()
+        logIn(model)
+        val target = model.state.snapshot!!.buy.first { it.listing!!.seller == null }
+        open(model, target.player.id)
+        // The permission question belongs to Android, so the test answers for it.
+        compose.onNodeWithContentDescription("Remind me before the end").assertIsDisplayed()
+        model.remind(target.player.id, true)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Reminder is on").performClick()
+        compose.waitForIdle()
+        assertTrue(settings.reminders.isEmpty())
+        model.remind(target.player.id, true)
+        assertEquals(target.listing!!.expiresAt, settings.endsAt)
+        model.logout()
+        assertTrue(settings.reminders.isEmpty())
+    }
+
+    @Test fun aNotificationOpensItsPlayer() {
+        val first = launch()
+        logIn(first)
+        val target = first.state.snapshot!!.buy[0].player.id
+        val second = viewModel()
+        second.openWhenReady(target)
+        until { second.state.page != null }
+        assertEquals(target, second.state.open)
+    }
+
     @Test fun wrongPasswordIsExplained() {
         logIn(launch(), "wrong")
         compose.onNodeWithText("did not accept", substring = true).assertIsDisplayed()
@@ -332,5 +402,7 @@ class ScreenTest {
         shot("small-live")
         open(model, model.state.snapshot!!.buy[1].player.id)
         shot("small-player")
+        compose.onNodeWithContentDescription("Compare").performClick()
+        shot("small-compare")
     }
 }

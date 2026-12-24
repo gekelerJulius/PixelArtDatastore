@@ -2,6 +2,9 @@ package app.kickscout.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
+import app.kickscout.R
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -11,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -43,8 +45,9 @@ fun LoginScreen(busy: Boolean, error: String?, onLogin: (String, String) -> Unit
             Modifier.systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text("KickScout", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-            Text("Log in with your Kickbase account to rate your transfer market and your squad.")
+            Sym(R.drawable.i_sports_soccer, null, 64.dp, MaterialTheme.colorScheme.primary)
+            Text("KickScout", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+            Text("Log in with your Kickbase account", color = quiet)
             OutlinedTextField(
                 email, { email = it }, Modifier.fillMaxWidth().semantics { contentType = ContentType.EmailAddress },
                 label = { Text("Email") }, singleLine = true,
@@ -57,15 +60,15 @@ fun LoginScreen(busy: Boolean, error: String?, onLogin: (String, String) -> Unit
                 keyboardActions = KeyboardActions(onGo = { if (ready) onLogin(email, password) }),
             )
             if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
-            Button({ onLogin(email, password) }, Modifier.fillMaxWidth(), enabled = ready) {
-                Text(if (busy) "Logging in…" else "Log in")
+            BigButton(if (busy) "Logging in…" else "Log in", R.drawable.i_check, Modifier.fillMaxWidth(), enabled = ready) { onLogin(email, password) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Fact(R.drawable.i_lock, "Password is never stored", "Your password goes to Kickbase only and is not stored")
+                Info(
+                    "Login",
+                    "Your password goes to Kickbase only and is not stored. If you normally sign in with Google or Apple, set a password first with “Forgot password” in the Kickbase app.\n\n" +
+                        "KickScout is unofficial. It only bids or sells when you confirm it.",
+                )
             }
-            Text(
-                "Your password goes to Kickbase only and is not stored. If you normally sign in with Google or " +
-                    "Apple, set a password first with “Forgot password” in the Kickbase app.\n\n" +
-                    "KickScout is unofficial. It only bids or sells when you confirm it.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }

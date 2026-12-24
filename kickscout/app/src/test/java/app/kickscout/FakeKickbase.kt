@@ -97,7 +97,12 @@ class FakeKickbase : Dispatcher() {
             val manager = if (i % 8 == 0) 42 else 1 + random.nextInt(5)
             val premium = 1 + 0.02 + 0.12 * random.nextDouble() * random.nextDouble() * 2
             Deal(manager, player, 1, (valueOn(player, date.epochSecond / 86400) * premium).toLong(), date)
-        }
+        }.flatMap { bought ->
+            // The user sells every purchase a day later, in turn 10% above and 10% below what he paid.
+            if (bought.manager != 42) listOf(bought) else listOf(
+                Deal(42, bought.player, 2, bought.price * (if (bought.player.id % 2 == 0) 11 else 9) / 10, bought.date.plusSeconds(86400)), bought,
+            )
+        }.sortedByDescending { it.date }
     }
 
     fun reader(api: KickbaseApi, files: TextStore = MemoryFiles()) = HistoryReader(api, files, CAPTURED_AT)

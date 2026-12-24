@@ -27,7 +27,24 @@ data class Rival(
     val auctionsWon: Int, val medianPremium: Double?,
     /** Ids of his players; empty when Kickbase did not say. */
     val squad: List<String>,
+    /** This season's sales of players he had bought, newest first. Players from the draft had no price, so they are left out. */
+    val deals: List<Deal> = emptyList(),
 )
+
+data class Deal(val player: String, val bought: Long, val sold: Long, val date: String) {
+    val profit get() = sold - bought
+}
+
+internal fun deals(transfers: List<ManagerTransferDto>): List<Deal> {
+    val paid = HashMap<String, Long>()
+    return transfers.sortedBy { it.date }.mapNotNull {
+        when (it.type) {
+            1 -> { paid[it.playerId] = it.price; null }
+            2 -> paid.remove(it.playerId)?.let { price -> Deal(it.playerId, price, it.price, it.date) }
+            else -> null
+        }
+    }.reversed()
+}
 
 data class LeagueHistory(val rivals: List<Rival>, val model: BidModel?, val auctions: Int) {
     /** Player id to the manager who has him. */
@@ -134,7 +151,7 @@ class HistoryReader(private val api: KickbaseApi, private val store: TextStore, 
                 overview.startBudget + season.sumOf { if (it.type == SOLD) it.price else if (it.type == BOUGHT) -it.price else 0L },
                 won[manager.id]?.size ?: 0,
                 won[manager.id]?.map { (it.price!! - it.marketValue) * 100.0 / it.marketValue }?.sorted()?.let { it[it.size / 2] },
-                squads[manager.id].orEmpty(),
+                squads[manager.id].orEmpty(), deals(season),
             )
         }.sortedByDescending { it.points }
         LeagueHistory(rivals, model, evidence.count { it.rivalBidKnown })

@@ -43,7 +43,7 @@ class AlertWorker(context: Context, parameters: WorkerParameters) : CoroutineWor
             services.cache.write(snapshot)
             val alerts = snapshot.alerts(Instant.now(), ::money)
             val told = services.announced
-            alerts.filter { it.key !in told }.forEach { show(it.key, it.title, it.text) }
+            alerts.filter { it.key !in told }.forEach { notify(applicationContext, it.key, it.title, it.text, it.player) }
             // Only what still holds is remembered, otherwise the set would grow for ever.
             services.announced = alerts.map { it.key }.toSet()
         } catch (_: AuthException) {
@@ -54,25 +54,9 @@ class AlertWorker(context: Context, parameters: WorkerParameters) : CoroutineWor
         return Result.success()
     }
 
-    private fun show(key: String, title: String, text: String) {
-        val context = applicationContext
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return
-        val manager = NotificationManagerCompat.from(context)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Offers, deadlines and players", NotificationManager.IMPORTANCE_DEFAULT))
-        val open = PendingIntent.getActivity(
-            context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE,
-        )
-        manager.notify(
-            key, 1,
-            NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_alert).setContentTitle(title).setContentText(text)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(open).setAutoCancel(true).build(),
-        )
-    }
+    private fun show(key: String, title: String, text: String) = notify(applicationContext, key, title, text)
 
     companion object {
-        private const val CHANNEL = "alerts"
         private const val WORK = "alerts"
 
         fun schedule(context: Context, on: Boolean) {
@@ -86,4 +70,25 @@ class AlertWorker(context: Context, parameters: WorkerParameters) : CoroutineWor
             work.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
         }
     }
+}
+
+private const val CHANNEL = "alerts"
+
+/** Tapping it opens the app, on [player]'s page if there is one. */
+internal fun notify(context: Context, key: String, title: String, text: String, player: String? = null) {
+    if (Build.VERSION.SDK_INT >= 33 &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) return
+    val manager = NotificationManagerCompat.from(context)
+    manager.createNotificationChannel(NotificationChannel(CHANNEL, "Offers, deadlines and players", NotificationManager.IMPORTANCE_DEFAULT))
+    val open = PendingIntent.getActivity(
+        context, player.hashCode(),
+        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(Reminder.PLAYER, player),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+    manager.notify(
+        key, 1,
+        NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_alert).setContentTitle(title).setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(open).setAutoCancel(true).build(),
+    )
 }

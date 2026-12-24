@@ -9,6 +9,11 @@ to be to win him, and places bids, sales and line-ups, each only after a confirm
 - **Team**: the best line-up for the next match, which can be saved to Kickbase, and who to sell
 - **Rivals**: ranking, estimated cash, bidding habits and squads, and the running matchday with
   everyone's points, who is playing and who still has to
+- **Compare**: two players side by side, the better number of each line highlighted
+- **Profit**: what each of your sales this season earned or lost
+- **Reminder**: the bell on a player's page rings 15 minutes before his auction ends
+
+Explanations sit behind the ⓘ buttons, and the reason for each part of a score opens on a tap.
 
 This is a self-contained Gradle project. It shares nothing with the rest of the repository.
 
@@ -31,7 +36,7 @@ These weights are judgement and live in [`Scoring.kt`](app/src/main/java/app/kic
 
 ## The check against the past
 
-**Today > How good are the numbers?** reads the matches and a year of market values of every player,
+**Today > Check** reads the matches and a year of market values of every player,
 about a thousand requests, so it only runs on demand. Only the result is kept on the phone.
 
 - **Score** ([`ScoreCheck.kt`](app/src/main/java/app/kickscout/score/ScoreCheck.kt)): rebuilds the score as
@@ -70,8 +75,9 @@ Trading is blocked until that update is through. Logging out deletes it. The pas
 
 The matchday page asks again every minute, only while it is open and a match is on.
 
-Alerts are off until switched on. Then a background job reads the league about every two hours. Android
-decides the exact moment, so an auction can end between two checks.
+Alerts are off until switched on with the bell at the top. Then a background job reads the league about every two hours. Android
+decides the exact moment, so an auction can end between two checks. A reminder for a single auction uses an exact alarm instead and
+is set again after a restart of the phone.
 
 ## Bids, sales and line-ups
 
@@ -87,6 +93,10 @@ Needs JDK 17+ and an Android SDK (`ANDROID_HOME`).
 ./gradlew testDebugUnitTest   # screenshots land in app/build/screens
 ./gradlew assembleRelease     # app/build/outputs/apk/release/app-release.apk
 ```
+
+## Icons
+
+The `i_*.xml` drawables are Google's Material Icons, Apache License 2.0.
 
 ## Kickbase API
 

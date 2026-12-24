@@ -14,11 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.kickscout.R
 import app.kickscout.data.Snapshot
 import app.kickscout.data.lineupChange
 import app.kickscout.score.Eleven
@@ -50,16 +47,11 @@ import app.kickscout.score.ScoreCard
 internal fun Team(state: UiState, snapshot: Snapshot, onOpen: (String) -> Unit, onTrade: (Trade) -> Unit) {
     var page by rememberSaveable { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(16.dp, 12.dp, 16.dp, 4.dp)) {
-            listOf("Best line-up", "Who to sell").forEachIndexed { i, label ->
-                SegmentedButton(page == i, { page = i }, SegmentedButtonDefaults.itemShape(i, 2), icon = {}) { Text(label, maxLines = 1) }
-            }
-        }
+        Segments(listOf(R.drawable.i_groups to "Line-up", R.drawable.i_sell to "Sell"), page, Modifier.padding(12.dp, 8.dp)) { page = it }
         if (page == 0) Lineup(state, snapshot, onOpen, onTrade) else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            if (snapshot.sell.isEmpty()) item { Notice("No players yet.") }
+            if (snapshot.sell.isEmpty()) item { Notice("No players yet", R.drawable.i_groups) }
             items(snapshot.sell, key = { it.player.id }) {
                 PlayerRow(it, selling = true) { onOpen(it.player.id) }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }
@@ -67,30 +59,24 @@ internal fun Team(state: UiState, snapshot: Snapshot, onOpen: (String) -> Unit, 
 
 @Composable
 private fun Lineup(state: UiState, snapshot: Snapshot, onOpen: (String) -> Unit, onTrade: (Trade) -> Unit) {
-    val eleven = snapshot.eleven ?: return Notice("Your squad cannot fill any of Kickbase's formations yet.")
+    val eleven = snapshot.eleven ?: return Notice("Too few players for a line-up", R.drawable.i_groups)
     val cards = snapshot.sell.associate { it.player.id to it.card }
     val change = remember(snapshot) { snapshot.lineupChange() } ?: return
     val incoming = change.incoming.map { it.player.id }.toSet()
     var asking by remember { mutableStateOf(false) }
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Column(Modifier.padding(16.dp, 8.dp), Arrangement.spacedBy(4.dp)) {
-                Text("${eleven.formation}, about ${eleven.expected} points", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    if (incoming.isEmpty()) "These eleven are already set in Kickbase."
-                    else "About ${change.gain} more than the ${snapshot.lineup.size} players set in Kickbase now. New ones are highlighted.",
-                    color = quiet, style = MaterialTheme.typography.bodyMedium,
-                )
+            Row(Modifier.padding(12.dp, 4.dp, 12.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
+                Tile(R.drawable.i_groups, eleven.formation, "Shape", Modifier.weight(1f))
+                Tile(R.drawable.i_bar_chart, "${eleven.expected}", "Points", Modifier.weight(1f))
+                if (incoming.isEmpty()) Tile(R.drawable.i_check, "Set", "Kickbase", Modifier.weight(1f)) else Tile(R.drawable.i_trending_up, "+${change.gain}", "Better", Modifier.weight(1f))
             }
         }
         item { Pitch(eleven, cards, incoming, onOpen) }
         if (incoming.isNotEmpty()) item {
-            Button({ asking = true }, Modifier.fillMaxWidth().padding(16.dp, 12.dp), enabled = state.fresh && !state.trading) {
-                Text(if (state.trading) "Sending…" else "Use this line-up in Kickbase")
-            }
+            BigButton(if (state.trading) "Sending…" else "Save line-up", R.drawable.i_check, Modifier.fillMaxWidth().padding(12.dp, 10.dp), enabled = state.fresh && !state.trading) { asking = true }
         }
-        if (eleven.bench.isNotEmpty()) item { Heading("Bench") }
+        if (eleven.bench.isNotEmpty()) item { Heading("Bench", R.drawable.i_event_seat, "Expected points are his average, times his chance to start, adjusted for the next opponent.") }
         items(eleven.bench, key = { it.player.id }) { pick ->
             Row(
                 Modifier.fillMaxWidth().clickable { onOpen(pick.player.id) }.padding(16.dp, 8.dp),
@@ -99,19 +85,13 @@ private fun Lineup(state: UiState, snapshot: Snapshot, onOpen: (String) -> Unit,
                 Photo(pick.player, 38.dp)
                 Text("${POSITIONS[pick.player.position] ?: "?"} ${pick.player.name}", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 cards[pick.player.id]?.fixtures?.firstOrNull()?.let { FixtureChip(it) }
-                Text("${pick.expected} pts", fontWeight = FontWeight.Medium)
+                Text("${pick.expected}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
-        }
-        item {
-            Text(
-                "Expected points are his average, times his chance to start, adjusted for the next opponent.",
-                Modifier.padding(16.dp), color = quiet, style = MaterialTheme.typography.bodySmall,
-            )
         }
     }
     if (asking) AlertDialog(
         { asking = false },
-        { Button({ asking = false; onTrade(Trade.SetLineup(eleven.formation, eleven.picks.map { it.player.id })) }) { Text("Set line-up") } },
+        { Button({ asking = false; onTrade(Trade.SetLineup(eleven.formation, eleven.picks.map { it.player.id })) }) { Text("Save") } },
         dismissButton = { TextButton({ asking = false }) { Text("Cancel") } },
         title = { Text("Replace your line-up?") },
         text = {
@@ -129,7 +109,7 @@ private val CHALK = Color(0x40FFFFFF)
 /** Forwards on top. The grass is dark in both themes, so everything on it is white. */
 @Composable
 private fun Pitch(eleven: Eleven, cards: Map<String, ScoreCard>, incoming: Set<String>, onOpen: (String) -> Unit) = Column(
-    Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(16.dp)).background(GRASS).drawBehind {
+    Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(20.dp)).background(GRASS).drawBehind {
         val line = Stroke(1.5.dp.toPx())
         val box = Size(size.width * 0.5f, size.height * 0.13f)
         drawLine(CHALK, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), line.width)
@@ -152,9 +132,9 @@ private fun Spot(pick: Pick, card: ScoreCard?, new: Boolean, modifier: Modifier,
         .then(if (new) Modifier.background(Color(0x33FFFFFF)) else Modifier).padding(2.dp, 4.dp),
     Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally,
 ) {
-    Photo(pick.player, 42.dp)
+    Photo(pick.player, 50.dp)
     Text(
-        pick.player.name.substringAfterLast(' '), color = Color.White, style = MaterialTheme.typography.labelMedium,
+        pick.player.name.substringAfterLast(' '), color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
         maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
     )
     val next = card?.fixtures?.firstOrNull()?.fixture

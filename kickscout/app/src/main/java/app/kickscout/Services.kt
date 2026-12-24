@@ -10,6 +10,7 @@ import app.kickscout.data.Learner
 import app.kickscout.data.Scout
 import app.kickscout.data.SnapshotCache
 import app.kickscout.ui.Settings
+import java.time.Instant
 
 /**
  * One set for the whole process. The screen and the background check must share the api: with one
@@ -34,6 +35,10 @@ class Services internal constructor(
             prefs.edit { putBoolean("alerts", value) }
             AlertWorker.schedule(context, value)
         }
+    private val auctions = Reminders(context)
+    override val reminders get() = auctions.players
+    override fun remind(player: String, name: String, ends: Instant?) = if (ends != null) auctions.set(player, name, ends) else auctions.cancel(player)
+
     /** Keys of what was already notified, so that nothing is announced twice. */
     var announced: Set<String>
         get() = prefs.getStringSet("announced", null).orEmpty().toSet()

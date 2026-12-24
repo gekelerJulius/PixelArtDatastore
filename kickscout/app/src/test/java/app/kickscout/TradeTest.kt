@@ -103,7 +103,7 @@ class TradeTest {
         val price = first.model!!.priceFor(0.8, 10_000_000, 0.5)!!
         assertTrue("$price", price in 10_300_000..12_600_000)
         val me = first.rivals.single { it.me }
-        assertEquals(50_000_000 - fake.deals.filter { it.manager == 42 && it.date.toString() > "2025-07" }.sumOf { it.price }, me.money)
+        assertEquals(50_000_000 - fake.deals.filter { it.manager == 42 && it.date.toString() > "2025-07" }.sumOf { if (it.type == 1) it.price else -it.price }, me.money)
         fake.requests.clear()
         val second = fake.reader(api, files).read(snapshot)
         assertEquals(first.auctions, second.auctions)

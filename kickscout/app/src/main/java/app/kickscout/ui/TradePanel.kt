@@ -1,5 +1,7 @@
 package app.kickscout.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -11,11 +13,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -36,6 +35,12 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import app.kickscout.R
 import app.kickscout.data.Candidate
 import app.kickscout.data.Listing
 import app.kickscout.data.Owned
@@ -54,11 +59,17 @@ fun TradePanel(candidate: Candidate, state: UiState, onTrade: (Trade) -> Unit) {
         Modifier.verticalScroll(rememberScrollState()).imePadding().padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(candidate.player.name, style = MaterialTheme.typography.titleLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Face(candidate, 58.dp)
+            Column(Modifier.weight(1f)) {
+                Text(candidate.player.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(exactMoney(candidate.player.marketValue), color = quiet, style = MaterialTheme.typography.titleMedium)
+            }
+        }
         when {
             candidate.owned != null -> Selling(candidate, candidate.owned) { question = it }
             candidate.listing != null && !candidate.listing.ended -> Bidding(candidate, candidate.listing, state) { question = it }
-            else -> Text("He is no longer on the market.")
+            else -> Notice("No longer on the market", R.drawable.i_storefront)
         }
     }
     question?.let {
@@ -73,7 +84,6 @@ fun TradePanel(candidate: Candidate, state: UiState, onTrade: (Trade) -> Unit) {
 @Composable
 private fun Bidding(candidate: Candidate, listing: Listing, state: UiState, ask: (Question) -> Unit) {
     val player = candidate.player
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val model = state.history?.model.takeIf { listing.seller == null }
     val trend = growth(player.weekChange, player.marketValue)
     var text by rememberSaveable { mutableStateOf("${listing.myOffer ?: listing.price}") }
@@ -81,24 +91,26 @@ private fun Bidding(candidate: Candidate, listing: Listing, state: UiState, ask:
     val lowest = BidLimits.lowest(player.marketValue)
     val highest = BidLimits.highest(player.marketValue)
 
-    Text(
-        "Market value ${exactMoney(player.marketValue)}" +
-            (if (listing.price != player.marketValue) " · asking ${exactMoney(listing.price)}" else "") +
-            candidate.card.fairPrice?.let { "\nHis points are usually worth about ${money(it)}" }.orEmpty(),
-        color = quiet,
-    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        listing.seller?.let { Fact(R.drawable.i_person, it, "Sold by $it") }
+        if (listing.price != player.marketValue) Fact(R.drawable.i_sell, money(listing.price), "Asking price ${exactMoney(listing.price)}")
+        candidate.card.fairPrice?.let { Fact(R.drawable.i_savings, "worth ${money(it)}", "His points are usually worth about ${money(it)}") }
+        listing.expiresAt?.let { TimeLeft(it) }
+    }
     AmountField(text, "Your bid") { text = it }
 
     if (model != null) {
         val chances = remember(model, player.id) { listOf(0.5, 0.8, 0.9).map { it to model.priceFor(it, player.marketValue, trend) } }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            chances.forEach { (chance, price) ->
-                if (price != null) AssistChip({ text = "$price" }, { Text("${(chance * 100).roundToInt()}%: ${money(price)}") })
+        val chance = if (amount in lowest..highest) remember(model, amount) { model.chance(amount, player.marketValue, trend) } else null
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    chance?.let(::percentage) ?: "–", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold,
+                    color = scale(((chance ?: 0.0) * 100).roundToInt()),
+                )
+                Text("chance to win", color = quiet)
             }
-        }
-        if (amount in lowest..highest) {
-            val chance = remember(model, amount) { model.chance(amount, player.marketValue, trend) }
-            Text("About ${percentage(chance)} chance to win", style = MaterialTheme.typography.titleMedium)
+            Info("Win chance", evidence(model))
         }
         // From a sure loss to nearly sure; whoever wants to go beyond that types it.
         val top = maxOf(chances.last().second ?: 0, player.marketValue * 12 / 10).coerceAtMost(highest)
@@ -106,30 +118,28 @@ private fun Bidding(candidate: Candidate, listing: Listing, state: UiState, ask:
             amount.coerceIn(lowest, top).toFloat(), { text = "${(it.toLong() / 10_000 * 10_000).coerceIn(lowest, top)}" },
             Modifier.semantics { contentDescription = "Your bid" }, valueRange = lowest.toFloat()..top.toFloat(),
         )
-        Text(evidence(model), style = MaterialTheme.typography.bodySmall, color = quiet)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            chances.forEach { (chance, price) -> if (price != null) Preset(chance, price, amount == price, Modifier.weight(1f)) { text = "$price" } }
+        }
     } else {
         Text(
             when {
-                listing.seller != null -> "${listing.seller} decides whether to accept, so there is no win chance to work out."
-                state.history != null -> "No win chance yet: that takes ${BidModel.ENOUGH} auctions won by others, and your league has ${state.history.auctions} on record."
-                else -> state.historyNote ?: "The win chance appears once the past transfers are read."
+                listing.seller != null -> "${listing.seller} decides, so there is no win chance"
+                state.history != null -> "Win chance after ${BidModel.ENOUGH} auctions, ${state.history.auctions} so far"
+                else -> state.historyNote ?: "Working out the win chance…"
             },
-            style = MaterialTheme.typography.bodySmall, color = quiet,
+            color = quiet,
         )
     }
 
     // The money an earlier bid on him already ties up comes back when it is replaced.
     val budget = state.snapshot?.budget
     val left = (budget?.afterBids ?: budget?.budget ?: 0) + (listing.myOffer ?: 0) - amount
-    if (left < 0) {
-        Text(
-            "If all your bids win you are at ${money(left)}. Below zero at kick-off, your team scores no points.",
-            color = MaterialTheme.colorScheme.error,
-        )
-    }
-    if (amount !in lowest..highest) Text("Kickbase takes bids from ${exactMoney(lowest)} to ${exactMoney(highest)}.", color = MaterialTheme.colorScheme.error)
-    Button(
-        {
+    if (left < 0) Problem("${money(left)} if all bids win: no points below zero at kick-off")
+    if (amount !in lowest..highest) Problem("${exactMoney(lowest)} to ${exactMoney(highest)}")
+    BigButton(
+        if (listing.myOffer == null) "Place bid" else "Change bid", R.drawable.i_gavel, Modifier.fillMaxWidth(),
+        enabled = amount in lowest..highest && amount != listing.myOffer && !state.trading, onClick = {
             ask(
                 Question(
                     "Bid ${exactMoney(amount)}?",
@@ -139,12 +149,11 @@ private fun Bidding(candidate: Candidate, listing: Listing, state: UiState, ask:
                 ),
             )
         },
-        Modifier.fillMaxWidth(), enabled = amount in lowest..highest && amount != listing.myOffer && !state.trading,
-    ) { Text(if (listing.myOffer == null) "Place bid" else "Change bid") }
-    if (listing.myOfferId != null) OutlinedButton(
+    )
+    if (listing.myOfferId != null) BigButton(
+        "Withdraw", R.drawable.i_close, Modifier.fillMaxWidth(), Look.SOFT, !state.trading,
         { ask(Question("Withdraw your bid?", "Your bid on ${player.name} is removed.", "Withdraw", Trade.WithdrawBid(player.id, listing.myOfferId))) },
-        Modifier.fillMaxWidth(), enabled = !state.trading,
-    ) { Text("Withdraw bid") }
+    )
 }
 
 @Composable
@@ -153,56 +162,67 @@ private fun Selling(candidate: Candidate, owned: Owned, ask: (Question) -> Unit)
     var text by rememberSaveable { mutableStateOf("${player.marketValue}") }
     val amount = text.toLongOrNull() ?: 0
     val lowest = BidLimits.lowest(player.marketValue)
-    Text(
-        "Market value ${exactMoney(player.marketValue)}" + owned.profit?.let { " · ${signedMoney(it)} since you bought him" }.orEmpty(),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    if (owned.needed) Text("Without him you cannot field a legal line-up.", color = MaterialTheme.colorScheme.error)
+    owned.profit?.let { Fact(R.drawable.i_savings, signedMoney(it), "${signedMoney(it)} since you bought him", scale(if (it < 0) 0 else 100), MaterialTheme.typography.titleMedium) }
+    if (owned.needed) Problem("Needed for a legal line-up")
     owned.offers.forEach { offer ->
         val from = offer.userName.ifEmpty { "Kickbase" }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(exactMoney(offer.price), style = MaterialTheme.typography.titleMedium)
-                Text("from $from", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Panel(Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Sym(R.drawable.i_mail, null, 24.dp, MaterialTheme.colorScheme.primary)
+                Text(from, Modifier.weight(1f), color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(exactMoney(offer.price), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             }
-            TextButton({ ask(Question("Decline this offer?", "$from offered ${exactMoney(offer.price)}.", "Decline", Trade.Decline(player.id, offer.id))) }) { Text("Decline") }
-            Button({
-                ask(Question("Sell for ${exactMoney(offer.price)}?", "${player.name} goes to $from. This cannot be undone.", "Sell", Trade.Accept(player.id, offer.id)))
-            }) { Text("Accept") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BigButton("Accept", R.drawable.i_check, Modifier.weight(1f)) {
+                    ask(Question("Sell for ${exactMoney(offer.price)}?", "${player.name} goes to $from. This cannot be undone.", "Sell", Trade.Accept(player.id, offer.id)))
+                }
+                SideButton(R.drawable.i_close, "Decline") { ask(Question("Decline this offer?", "$from offered ${exactMoney(offer.price)}.", "Decline", Trade.Decline(player.id, offer.id))) }
+            }
         }
     }
-    if (owned.listed) {
-        Text("He is on the transfer market.")
-        OutlinedButton({ ask(Question("Take him off the market?", "Open offers for ${player.name} are gone then.", "Take off", Trade.Unlist(player.id))) }, Modifier.fillMaxWidth()) {
-            Text("Take off the market")
-        }
+    if (owned.listed) BigButton("Take off the market", R.drawable.i_close, Modifier.fillMaxWidth(), Look.SOFT) {
+        ask(Question("Take him off the market?", "Open offers for ${player.name} are gone then.", "Take off", Trade.Unlist(player.id)))
     } else {
         AmountField(text, "Asking price") { text = it }
-        if (amount < lowest) Text("Kickbase asks for at least ${exactMoney(lowest)}.", color = MaterialTheme.colorScheme.error)
-        Button(
-            { ask(Question("List for ${exactMoney(amount)}?", "The others can then make offers for ${player.name}. You decide whether to accept.", "List", Trade.ListForSale(player.id, amount))) },
-            Modifier.fillMaxWidth(), enabled = amount >= lowest,
-        ) { Text("Put on the market") }
+        if (amount < lowest) Problem("At least ${exactMoney(lowest)}")
+        BigButton("Put on the market", R.drawable.i_storefront, Modifier.fillMaxWidth(), enabled = amount >= lowest) {
+            ask(Question("List for ${exactMoney(amount)}?", "The others can then make offers for ${player.name}. You decide whether to accept.", "List", Trade.ListForSale(player.id, amount)))
+        }
     }
-    HorizontalDivider()
-    OutlinedButton(
-        {
-            ask(
-                Question(
-                    "Sell to Kickbase now?",
-                    "${player.name} leaves your squad at once for his market value, ${exactMoney(player.marketValue)}. This cannot be undone.",
-                    "Sell now", Trade.QuickSell(player.id),
-                ),
-            )
-        },
-        Modifier.fillMaxWidth(),
-    ) { Text("Sell to Kickbase now for ${money(player.marketValue)}", color = MaterialTheme.colorScheme.error) }
+    BigButton("Sell now · ${money(player.marketValue)}", R.drawable.i_bolt, Modifier.fillMaxWidth(), Look.DANGER) {
+        ask(
+            Question(
+                "Sell to Kickbase now?", "${player.name} leaves your squad at once for his market value, ${exactMoney(player.marketValue)}. This cannot be undone.",
+                "Sell now", Trade.QuickSell(player.id),
+            ),
+        )
+    }
+}
+
+@Composable
+private fun Problem(text: String) = Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Sym(R.drawable.i_warning, null, 22.dp, MaterialTheme.colorScheme.error)
+    Text(text, color = MaterialTheme.colorScheme.error)
+}
+
+/** Sets the bid to what has this chance. */
+@Composable
+private fun Preset(chance: Double, price: Long, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val ink = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp)).background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer)
+            .clickable(role = Role.Button, onClick = onClick).padding(4.dp, 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("${(chance * 100).roundToInt()}%", color = ink, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(money(price), color = ink, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+    }
 }
 
 @Composable
 private fun AmountField(text: String, label: String, onChange: (String) -> Unit) = OutlinedTextField(
     text, { onChange(it.filter(Char::isDigit).take(10)) }, Modifier.fillMaxWidth(), label = { Text(label) }, prefix = { Text("€") },
-    singleLine = true, visualTransformation = Thousands,
+    singleLine = true, shape = RoundedCornerShape(16.dp), textStyle = MaterialTheme.typography.titleLarge, visualTransformation = Thousands,
     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
 )
 

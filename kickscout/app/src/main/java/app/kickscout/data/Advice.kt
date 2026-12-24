@@ -64,27 +64,26 @@ fun Snapshot.tasks(model: BidModel?, now: Instant, money: (Long) -> String): Lis
         add(
             Task(
                 TaskKind.OFFER, "offer:${offer.id}:${offer.price}", "${money(offer.price)} offered for ${candidate.player.name}",
-                "By ${offer.userName.ifEmpty { "Kickbase" }}, " +
-                    (if (gap >= 0) "${money(gap)} above" else "${money(-gap)} below") + " his market value.",
+                "${offer.userName.ifEmpty { "Kickbase" }} · ${money(kotlin.math.abs(gap))} ${if (gap >= 0) "over" else "under"} value",
                 candidate.player.id,
             ),
         )
     }
     val afterBids = budget.afterBids ?: budget.budget
     if (budget.budget < 0) {
-        add(Task(TaskKind.MONEY, "money:$day", "Your budget is ${money(budget.budget)}", "Below zero at kick-off, your team scores no points."))
+        add(Task(TaskKind.MONEY, "money:$day", "Budget ${money(budget.budget)}", "No points below zero at kick-off"))
     } else if (afterBids < 0) {
-        add(Task(TaskKind.MONEY, "bids:$day", "Your bids add up to more than you have", "If all of them win you are at ${money(afterBids)}."))
+        add(Task(TaskKind.MONEY, "bids:$day", "Too many bids", "${money(afterBids)} if all of them win"))
     }
     val change = lineupChange()
     if (change != null && change.incoming.isNotEmpty()) {
         val out = change.outgoing.filter { it.player.probability == 5 }
         when {
-            lineup.size < 11 -> add(Task(TaskKind.LINEUP, "lineup:$day", "Your line-up has ${lineup.size} of 11 players", "The best eleven is ready on the Team page."))
+            lineup.size < 11 -> add(Task(TaskKind.LINEUP, "lineup:$day", "Line-up: ${lineup.size} of 11", "Your best eleven is ready"))
             change.gain >= WORTH_IT || out.isNotEmpty() -> add(
                 Task(
-                    TaskKind.LINEUP, "lineup:$day", "Your line-up could score about ${change.gain} points more",
-                    "In: ${change.incoming.joinToString { it.player.name }}. Out: ${change.outgoing.joinToString { it.player.name }}.",
+                    TaskKind.LINEUP, "lineup:$day", "Line-up: +${change.gain} points possible",
+                    "In: ${change.incoming.joinToString { it.player.name }}",
                 ),
             )
         }
@@ -98,8 +97,8 @@ fun Snapshot.tasks(model: BidModel?, now: Instant, money: (Long) -> String): Lis
         if (chance >= 0.5 || listing.ended(now)) continue
         add(
             Task(
-                TaskKind.BID, "bid:${player.id}:$bid", "Your bid on ${player.name} will probably lose",
-                "${money(bid)} has about a ${(chance * 100).toInt().coerceAtLeast(1)}% chance. ${money(price)} would have 80%.", player.id,
+                TaskKind.BID, "bid:${player.id}:$bid", "Low bid on ${player.name}",
+                "${(chance * 100).toInt().coerceAtLeast(1)}% chance · ${money(price)} for 80%", player.id,
             ),
         )
     }

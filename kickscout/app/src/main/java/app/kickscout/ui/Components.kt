@@ -1,7 +1,6 @@
 package app.kickscout.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -27,12 +25,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.kickscout.R
 import app.kickscout.data.Candidate
 import app.kickscout.data.Listing
 import app.kickscout.data.ended
@@ -72,74 +70,88 @@ internal fun Photo(player: PlayerFacts, size: Dp, image: String? = player.image,
 @Composable
 internal fun roomy() = LocalConfiguration.current.let { it.screenWidthDp / it.fontScale >= 330 }
 
+/** Photo, name, price and score; everything else is an icon with a number. */
 @Composable
 internal fun PlayerRow(
     candidate: Candidate, selling: Boolean = false, model: BidModel? = null, owner: String? = null, forecast: Forecast? = null, onClick: () -> Unit,
 ) {
     val player = candidate.player
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (roomy()) Photo(player, 46.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    player.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Text(money(candidate.price), style = MaterialTheme.typography.titleMedium)
-            }
-            // Flows onto a second line with large text instead of squeezing the first column.
-            FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                Text(
-                    "${POSITIONS[player.position] ?: "?"} · ${player.team} · ${player.averagePoints} pts",
-                    color = quiet, style = MaterialTheme.typography.bodyMedium,
-                )
-                player.weekChange?.takeIf { it != 0L }?.let { change ->
-                    Text(
-                        "${signedMoney(change)} / 7d", color = scale(if (change > 0) 100 else 0),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+    val owned = candidate.owned
+    val listing = candidate.listing
+    val bid = remember(candidate, model) { model?.takeIf { !selling && listing?.ended == false }?.priceFor(candidate, 0.8) }
+    Panel(Modifier.fillMaxWidth().padding(12.dp, 4.dp), onClick) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (roomy()) Face(candidate, 54.dp)
+            Column(Modifier.weight(1f), Arrangement.spacedBy(5.dp)) {
+                Text(player.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(money(candidate.price), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    player.weekChange?.takeIf { it != 0L }?.let { Trend(it) }
+                    Fact(R.drawable.i_bar_chart, "${player.averagePoints}", "${player.averagePoints} points on average")
+                    if (!roomy()) candidate.card.availabilityReason?.let { Fact(statusIcon(it), "", it, MaterialTheme.colorScheme.error) }
+                    owned?.profit?.takeIf { selling }?.let { Fact(R.drawable.i_savings, signedMoney(it), "${signedMoney(it)} since you bought him") }
+                    if (selling && owned?.needed == true) Fact(R.drawable.i_lock, "", "Needed for a legal line-up")
+                    (listing?.seller ?: owner)?.let { Fact(R.drawable.i_person, it, "Belongs to $it") }
+                    forecast?.let { Fact(R.drawable.i_insights, change(it.change), "Value ${change(it.change)} expected in ${ValueModel.HORIZON} evenings", scale(if (it.change > 0) 100 else 0)) }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { candidate.card.fixtures.take(if (roomy()) 5 else 3).forEach { FixtureChip(it) } }
+                if (listing?.myOffer != null) Fact(R.drawable.i_gavel, "${money(listing.myOffer)} bid", "You bid ${money(listing.myOffer)}", MaterialTheme.colorScheme.primary)
+                else if (bid != null) Fact(R.drawable.i_gavel, "${money(bid)} · 80%", "A bid of ${money(bid)} has an 80% chance to win")
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                candidate.card.fixtures.forEach { FixtureChip(it) }
-            }
-            forecast?.let { Text("Value ${change(it.change)} expected in ${ValueModel.HORIZON} evenings", style = MaterialTheme.typography.bodySmall) }
-            candidate.listing?.expiresAt?.let { TimeLeft(it) }
-            note(candidate, selling, owner)?.let { Text(it, color = quiet, style = MaterialTheme.typography.bodySmall) }
-            if (!selling) remember(candidate, model) { model?.takeIf { candidate.listing?.ended == false }?.priceFor(candidate, 0.8) }?.let {
-                Text("Bid about ${money(it)} for an 80% chance", style = MaterialTheme.typography.bodySmall)
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ScoreBadge(candidate, selling)
+                listing?.expiresAt?.let { TimeLeft(it) }
+                val offers = owned?.offers?.size ?: 0
+                if (offers > 0) Fact(R.drawable.i_mail, "$offers", "Offers: $offers", MaterialTheme.colorScheme.primary)
+                else if (owned?.listed == true) Fact(R.drawable.i_storefront, "", "On the market")
+                else if (owned != null && !selling) Fact(R.drawable.i_groups, "", "In your squad")
             }
         }
-        ScoreBadge(candidate, selling)
     }
 }
 
+/** His photo with his position on it, and a red mark when something keeps him from playing. */
 @Composable
-internal fun TimeLeft(end: Instant) {
-    val urgent = Duration.between(clock.instant(), end) < Duration.ofHours(2)
+internal fun Face(candidate: Candidate, size: Dp, image: String? = candidate.player.image) = Box(contentAlignment = Alignment.BottomCenter) {
+    Box(Modifier.padding(bottom = 7.dp)) {
+        Photo(candidate.player, size, image)
+        candidate.card.availabilityReason?.let {
+            Box(Modifier.align(Alignment.TopEnd).size(22.dp).background(MaterialTheme.colorScheme.errorContainer, CircleShape), Alignment.Center) {
+                Sym(statusIcon(it), it, 14.dp, MaterialTheme.colorScheme.onErrorContainer)
+            }
+        }
+    }
     Text(
-        remaining(end), style = MaterialTheme.typography.bodySmall, fontWeight = if (urgent) FontWeight.Bold else null,
-        color = if (urgent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        POSITIONS[candidate.player.position] ?: "?",
+        Modifier.background(positionColour(candidate.player.position), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp),
+        color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
     )
 }
 
+private fun positionColour(position: Int) = when (position) { 1 -> Color(0xFF9A5B00); 2 -> Color(0xFF2563A8); 3 -> Color(0xFF5B4BB5); else -> Color(0xFFB03A48) }
+
+private fun statusIcon(reason: String) = when (reason) {
+    "Injured", "Knock", "Rehab training" -> R.drawable.i_medical_services
+    "Rarely plays" -> R.drawable.i_event_seat
+    else -> R.drawable.i_block
+}
+
 @Composable
-internal fun Heading(text: String, action: String? = null, onAction: () -> Unit = {}) = Row(
-    Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically,
-) {
-    Text(text, Modifier.weight(1f).padding(vertical = 8.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-    if (action != null) TextButton(onAction) { Text(action) }
+internal fun Trend(change: Long) = Fact(
+    if (change > 0) R.drawable.i_trending_up else R.drawable.i_trending_down, money(kotlin.math.abs(change)), "${signedMoney(change)} in 7 days", scale(if (change > 0) 100 else 0),
+)
+
+@Composable
+internal fun TimeLeft(end: Instant) {
+    val left = Duration.between(clock.instant(), end)
+    val urgent = left < Duration.ofHours(2)
+    Fact(
+        R.drawable.i_timer, if (left.isNegative) "over" else if (left.toHours() >= 24) "${left.toDays()}d" else if (left.toHours() > 0) "${left.toHours()}h" else "${left.toMinutes()}m",
+        remaining(end), if (urgent) MaterialTheme.colorScheme.error else quiet, MaterialTheme.typography.labelLarge,
+    )
 }
 
 internal val POSITIONS = mapOf(1 to "GK", 2 to "DEF", 3 to "MID", 4 to "FWD")
-
-@Composable
-internal fun Notice(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) =
-    Text(text, Modifier.padding(16.dp), color = color)
 
 @Composable
 internal fun ScoreBadge(candidate: Candidate, selling: Boolean) {
@@ -148,14 +160,14 @@ internal fun ScoreBadge(candidate: Candidate, selling: Boolean) {
     // Totals bunch around 50, so the colour is spread wider than the number.
     val colour = scale((50 + (candidate.card.total - 50) * 1.7).roundToInt().coerceIn(0, 100))
     Box(
-        Modifier.size(46.dp).background(colour.copy(alpha = 0.42f), RoundedCornerShape(13.dp)).semantics {
+        Modifier.size(54.dp).background(colour.copy(alpha = 0.45f), RoundedCornerShape(16.dp)).semantics {
             contentDescription = if (selling) "Sell score $value" else "Buy score $value"
         },
         Alignment.Center,
     ) {
         Text(
             if (candidate.card.estimated) "~$value" else "$value",
-            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+            style = if (candidate.card.estimated) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1,
         )
     }
 }
@@ -175,19 +187,6 @@ internal fun FixtureChip(rated: RatedFixture) {
         style = MaterialTheme.typography.labelMedium,
     )
 }
-
-/** Why he scores as he does and what is going on with him, in one line. */
-internal fun note(candidate: Candidate, selling: Boolean, owner: String? = null): String? = listOfNotNull(
-    candidate.card.availabilityReason,
-    candidate.owned?.profit?.takeIf { selling }?.let { "${signedMoney(it)} since you bought him" },
-    candidate.owned?.offers?.size?.takeIf { it > 0 }?.let { if (it == 1) "1 offer" else "$it offers" },
-    "On the market".takeIf { selling && candidate.owned?.listed == true },
-    "Needed for a legal line-up".takeIf { selling && candidate.owned?.needed == true },
-    "In your squad".takeIf { !selling && candidate.owned != null },
-    candidate.listing?.seller?.let { "from $it" },
-    owner?.takeIf { candidate.listing?.seller == null }?.let { "owned by $it" },
-    candidate.listing?.myOffer?.let { "you bid ${money(it)}" },
-).joinToString(" · ").ifEmpty { null }
 
 internal val Listing.ended get() = ended(clock.instant())
 

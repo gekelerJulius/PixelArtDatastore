@@ -51,6 +51,7 @@ data class UiState(
     /** Outcome of the last trade, shown once. */
     val message: String? = null,
     val alerts: Boolean = false,
+    val reminders: Set<String> = emptySet(),
     /** What the check against past matchdays found, once the user has run it. */
     val learned: Learned? = null,
     /** Players read and players in all while that check runs. */
@@ -65,6 +66,10 @@ data class UiState(
 interface Settings {
     var league: String?
     var alerts: Boolean
+    /** Players whose auction the user wants to be reminded of. */
+    val reminders: Set<String>
+    /** Without [ends] the reminder is dropped. */
+    fun remind(player: String, name: String, ends: Instant?)
 }
 
 /** A change to the user's team that Kickbase is asked for. */
@@ -88,7 +93,7 @@ class ScoutViewModel(
     private val learner: Learner,
     private val clock: Clock = Clock.systemUTC(),
 ) : ViewModel() {
-    var state by mutableStateOf(UiState(loggedIn = api.session != null, alerts = settings.alerts))
+    var state by mutableStateOf(UiState(loggedIn = api.session != null, alerts = settings.alerts, reminders = settings.reminders))
         private set
     private var job: Job? = null
     private var historyJob: Job? = null
@@ -151,6 +156,7 @@ class ScoutViewModel(
         cache.forget((state.leagues.map { it.id } + listOfNotNull(settings.league)).distinct())
         settings.league = null
         setAlerts(false)
+        settings.reminders.forEach { settings.remind(it, "", null) }
         state = UiState(loggedIn = false)
     }
 
@@ -163,19 +169,42 @@ class ScoutViewModel(
                 val page = scout.page(snapshot, player)
                 val forecast = withContext(Dispatchers.Default) { learner.forecast(snapshot.league.competitionId, page) }
                 state = state.copy(page = page, forecasts = if (forecast == null) state.forecasts else state.forecasts + (player to forecast))
-                // Players outside the market and the squad only have an estimate until someone looks.
-                val candidate = state.snapshot?.candidates?.find { it.player.id == player } ?: return@guarded
-                if (candidate.card.estimated) {
-                    val full = scout.complete(snapshot, candidate).candidates.first { it.player.id == player }
-                    // Into the current snapshot: a refresh may have replaced the one this started from.
-                    state = state.copy(
-                        snapshot = state.snapshot?.let { now ->
-                            now.copy(candidates = now.candidates.map { if (it.player.id == player && it.card.estimated) full else it })
-                        },
-                    )
-                }
+                complete(snapshot, player)
             }
         }
+    }
+
+    private var waiting: String? = null
+
+    /** From a notification, which can arrive before there is anything to show. */
+    fun openWhenReady(player: String) {
+        if (state.snapshot != null) open(player) else waiting = player
+    }
+
+    private fun openWaiting() {
+        waiting?.let { waiting = null; open(it) }
+    }
+
+    fun remind(player: String, on: Boolean) {
+        val candidate = state.snapshot?.candidates?.find { it.player.id == player } ?: return
+        settings.remind(player, candidate.player.name, candidate.listing?.expiresAt?.takeIf { on })
+        state = state.copy(reminders = settings.reminders, message = if (on) "Reminder set, 15 minutes before the end" else "Reminder off")
+    }
+
+    /** Turns estimated scores into full ones, for a fair comparison. */
+    fun complete(players: List<String>) {
+        viewModelScope.launch { guarded { state.snapshot?.let { snapshot -> players.forEach { complete(snapshot, it) } } } }
+    }
+
+    private suspend fun complete(snapshot: Snapshot, player: String) {
+        // Players outside the market and the squad only have an estimate until someone looks.
+        val candidate = state.snapshot?.candidates?.find { it.player.id == player } ?: return
+        if (!candidate.card.estimated) return
+        val full = scout.complete(snapshot, candidate).candidates.first { it.player.id == player }
+        // Into the current snapshot: a refresh may have replaced the one this started from.
+        state = state.copy(
+            snapshot = state.snapshot?.let { now -> now.copy(candidates = now.candidates.map { if (it.player.id == player && it.card.estimated) full else it }) },
+        )
     }
 
     fun close() {
@@ -253,7 +282,8 @@ class ScoutViewModel(
     }
 
     private suspend fun show(snapshot: Snapshot, learn: Boolean = true) {
-        state = state.copy(snapshot = snapshot, fresh = true, learned = learner.report(snapshot.league.competitionId))
+        state = state.copy(snapshot = snapshot, fresh = true, reminders = settings.reminders, learned = learner.report(snapshot.league.competitionId))
+        openWaiting()
         cache.write(snapshot)
         forecast()
         if (learn) learn()
@@ -264,6 +294,7 @@ class ScoutViewModel(
         val saved = cache.read(league)?.takeIf { it.userId == api.session?.userId } ?: return
         val snapshot = withContext(Dispatchers.Default) { scout.assemble(saved) }
         state = state.copy(league = saved.league, snapshot = snapshot, fresh = false, learned = learner.report(saved.league.competitionId))
+        openWaiting()
     }
 
     private fun forecast() {
