@@ -29,14 +29,14 @@ This is a self-contained Gradle project. It shares nothing with the rest of the 
 | Recent form | 7% | Points in his last 5 matches against his average |
 
 The result is then cut for injury, suspension or rarely playing. The **sell score is 100 minus the
-overall score**. A `~` marks an estimate: the match history is only loaded for the market and your
+overall score**. A paler ring marks an estimate: the match history is only loaded for the market and your
 squad, and for anyone else when you open them.
 
 These weights are judgement and live in [`Scoring.kt`](app/src/main/java/app/kickscout/score/Scoring.kt).
 
 ## The check against the past
 
-**Today > Check** reads the matches and a year of market values of every player,
+**Settings > Score check** reads the matches and a year of market values of every player,
 about a thousand requests, so it only runs on demand. Only the result is kept on the phone.
 
 - **Score** ([`ScoreCheck.kt`](app/src/main/java/app/kickscout/score/ScoreCheck.kt)): rebuilds the score as
@@ -75,7 +75,7 @@ Trading is blocked until that update is through. Logging out deletes it. The pas
 
 The matchday page asks again every minute, only while it is open and a match is on.
 
-Alerts are off until switched on with the bell at the top. Then a background job reads the league about every two hours. Android
+Alerts are off until switched on in the settings (the gear at the top). Then a background job reads the league about every two hours. Android
 decides the exact moment, so an auction can end between two checks. A reminder for a single auction uses an exact alarm instead and
 is set again after a restart of the phone.
 
@@ -84,6 +84,12 @@ is set again after a restart of the phone.
 A bid, sale or line-up is sent once and never repeated by itself. If the answer gets lost, the app says so and
 reloads, because a second attempt could sell or pay twice. The endpoints come from Kickbase's web
 client. The tests run them against a fake server, not against Kickbase.
+
+## Design
+
+The rules stand at the top of [`Theme.kt`](app/src/main/java/app/kickscout/ui/Theme.kt), and the parts every
+screen is built from in [`Blocks.kt`](app/src/main/java/app/kickscout/ui/Blocks.kt). `LookTest` photographs every
+view in both themes, on a small phone with large text and on a tablet. Look at `app/build/screens` after changing one.
 
 ## Build
 
@@ -94,9 +100,11 @@ Needs JDK 17+ and an Android SDK (`ANDROID_HOME`).
 ./gradlew assembleRelease     # app/build/outputs/apk/release/app-release.apk
 ```
 
-## Icons
+## Icons and typeface
 
-The `i_*.xml` drawables are Google's Material Icons, Apache License 2.0.
+The `i_*.xml` drawables are Google's Material Icons, Apache License 2.0. The typeface is
+[Inter](https://github.com/rsms/inter), cut down to Latin letters, under the SIL Open Font License
+([`inter_license.txt`](app/src/main/assets/inter_license.txt)).
 
 ## Kickbase API
 

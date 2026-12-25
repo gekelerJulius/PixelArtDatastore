@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">KickScout</string>
-    <color name="ink">#101614</color>
+    <!-- Shown before the first frame: the theme's background, so that opening the app does not flash. -->
+    <color name="window">#F4F5F7</color>
+    <color name="ink">#0C0E10</color>
     <style name="Theme.KickScout" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/ink</item>
+        <item name="android:windowBackground">@color/window</item>
     </style>
 </resources>

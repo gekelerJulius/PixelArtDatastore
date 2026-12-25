@@ -60,7 +60,7 @@ class KickbaseApi(
     suspend fun login(email: String, password: String) {
         val body = LoginRequest(email.trim(), password, ext = true, loy = false, rep = emptyMap())
         val (code, text) = send(post("v4/user/login", json.encodeToString(LoginRequest.serializer(), body)))
-        if (code >= 500 || code == 429) throw IOException("Kickbase answered HTTP $code")
+        if (code >= 500 || code == 429) throw IOException("Kickbase has a problem right now (error $code)")
         val answer = if (code < 400) decodeLogin(text) else null
         if (answer == null || answer.token.isEmpty()) {
             throw AuthException(answer?.errorMessage ?: "Kickbase did not accept this email and password.")
@@ -174,7 +174,7 @@ class KickbaseApi(
                 // Still a 403 with a fresh token: this one resource is off limits, the login is fine.
                 code == 401 -> { remember(null); throw AuthException("Your Kickbase login has expired.") }
                 (code == 429 || code >= 500) && attempt < 2 -> delay(700L shl attempt++)
-                else -> throw IOException("Kickbase answered HTTP $code for ${path.substringBefore('?')}")
+                else -> throw IOException("Kickbase has a problem right now (error $code)")
             }
         }
     }
@@ -188,7 +188,7 @@ class KickbaseApi(
         val token = stale.refreshToken
         val body = token?.let { json.encodeToString(RefreshRequest.serializer(), RefreshRequest(it)) }
         val (code, text) = if (body == null) 401 to "" else send(post("v4/user/refreshtokens", body))
-        if (code >= 500 || code == 429) throw IOException("Kickbase answered HTTP $code")
+        if (code >= 500 || code == 429) throw IOException("Kickbase has a problem right now (error $code)")
         val answer = if (code < 400) decodeLogin(text) else null
         if (answer == null || answer.token.isEmpty()) {
             remember(null)

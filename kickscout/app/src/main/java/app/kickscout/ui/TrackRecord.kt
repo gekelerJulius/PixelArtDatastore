@@ -3,9 +3,16 @@ package app.kickscout.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
@@ -14,68 +21,91 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.kickscout.R
 import app.kickscout.data.Candidate
+import app.kickscout.data.gain
 import app.kickscout.score.Forecast
 import app.kickscout.score.ScoreReport
 import app.kickscout.score.ValueReport
 import java.util.Locale
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** What the app's numbers would have been worth in the past, and the button that finds out. */
 @Composable
 internal fun TrackRecord(state: UiState, onCheck: () -> Unit) {
     val learned = state.learned
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-        Column(Modifier.padding(16.dp, 8.dp), Arrangement.spacedBy(10.dp)) {
-            if (learned == null) Notice("How well would the score have done on past matchdays?", R.drawable.i_insights)
-            state.learning?.let { (done, all) ->
-                LinearProgressIndicator({ if (all == 0) 0f else done / all.toFloat() }, Modifier.fillMaxWidth(), drawStopIndicator = {})
-                Text(if (done < all) "$done / $all · keep the app open" else "Comparing…", color = quiet)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BigButton(
-                    if (learned == null) "Start check" else "Check again", R.drawable.i_refresh, Modifier.weight(1f), if (learned == null) Look.MAIN else Look.SOFT,
-                    state.learning == null && state.fresh, onCheck,
-                )
-                Info(
-                    "The check",
-                    "Rebuilds the score for past matchdays and compares it with what the players did next. If other weights would clearly have worked better, the app uses those. " +
-                        "It also tests whether market values can be forecast.\n\nIt reads every player, about ${state.snapshot?.candidates?.size?.times(2) ?: 1000} requests. Once a month is plenty." +
-                        learned?.let { "\n\nLast checked on ${dayLabel((it.at / 86_400_000).toInt())}." }.orEmpty(),
-                )
+    val about = "Rebuilds the score for past matchdays and compares it with what the players did next. If other weights would clearly have worked better, the app uses those. " +
+        "It also tests whether market values can be forecast.\n\nIt reads every player, about ${state.snapshot?.candidates?.size?.times(2) ?: 1000} requests. Once a month is plenty." +
+        learned?.let { "\n\nLast checked on ${dayLabel((it.at / 86_400_000).toInt())}." }.orEmpty()
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 24.dp)) {
+            if (learned == null) {
+                Notice("How well would the score have done on past matchdays? Checking takes a few minutes, and once a month is plenty.", R.drawable.i_insights)
+                Box(Modifier.fillMaxWidth().offset(y = (-36).dp), Alignment.Center) { Info("The check", about) }
+            } else {
+                learned.score?.let { Score(it) } ?: Panel(Modifier.padding(horizontal = EDGE).fillMaxWidth()) { Text("Too few matchdays to check the score", color = quiet) }
+                Heading("Market values", learned.value?.let(::explain))
+                Verdict(learned.value?.adopted == true, learned.value?.let { if (it.adopted) "Forecasts on" else "Forecasts off, not reliable" } ?: "Too little history yet", 0, 1)
+                Row(Modifier.fillMaxWidth().padding(EDGE + 4.dp, 12.dp, 8.dp, 0.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Last checked ${dayLabel((learned.at / 86_400_000).toInt())}", Modifier.weight(1f), color = quiet)
+                    Info("The check", about)
+                }
             }
         }
-        if (learned != null) {
-            Heading("Score", R.drawable.i_star, learned.score?.let(::explain))
-            learned.score?.let { Score(it) } ?: Notice("Too few matchdays yet", R.drawable.i_schedule)
-            Heading("Market values", R.drawable.i_insights, learned.value?.let(::explain))
-            learned.value?.let {
-                Column(Modifier.padding(horizontal = 16.dp)) { Verdict(it.adopted, if (it.adopted) "Forecasts on" else "Forecasts off, not reliable") }
-            } ?: Notice("Too little history yet", R.drawable.i_schedule)
+        Column(Modifier.navigationBarsPadding().padding(EDGE, 8.dp), Arrangement.spacedBy(10.dp)) {
+            state.learning?.let { (done, all) ->
+                LinearProgressIndicator({ if (all == 0) 0f else done / all.toFloat() }, Modifier.fillMaxWidth(), drawStopIndicator = {})
+                Text(if (done < all) "$done of $all · keep the app open" else "Comparing…", Modifier.fillMaxWidth(), color = quiet, textAlign = TextAlign.Center)
+            }
+            BigButton(
+                if (learned == null) "Start check" else "Check again", R.drawable.i_refresh, Modifier.fillMaxWidth(), if (learned == null) Look.MAIN else Look.SOFT,
+                state.learning == null && state.fresh, onCheck,
+            )
         }
     }
 }
 
+/** A verdict: green tick or grey cross, and a few words. */
 @Composable
-private fun Score(report: ScoreReport) = Column(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(12.dp)) {
+private fun Verdict(good: Boolean, text: String, i: Int, n: Int) = Slice(i, n, inset = 56.dp) {
+    val colour = if (good) MaterialTheme.colorScheme.primary else quiet
+    Badge(if (good) R.drawable.i_check else R.drawable.i_close, colour, 28.dp)
+    Text(text, style = MaterialTheme.typography.titleMedium)
+}
+
+@Composable
+private fun Score(report: ScoreReport) {
     val best = if (report.adopted) report.learned else report.current
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Tile(R.drawable.i_star, "${best.topPoints.roundToInt()}", "Top 20", Modifier.weight(1f))
-        Tile(R.drawable.i_bar_chart, "${report.average.topPoints.roundToInt()}", "By points", Modifier.weight(1f), quiet)
-        Tile(R.drawable.i_groups, "${report.everyone.roundToInt()}", "Everyone", Modifier.weight(1f), quiet)
+    Panel(Modifier.padding(horizontal = EDGE).fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Points per match of", Modifier.weight(1f).padding(start = 8.dp), color = quiet, style = MaterialTheme.typography.labelLarge)
+            Info("Score", explain(report))
+        }
+        Figures(
+            listOf(
+                Stat("${best.topPoints.roundToInt()}", "Top 20 score", R.drawable.i_star), Stat("${report.average.topPoints.roundToInt()}", "Top 20 points", R.drawable.i_bar_chart),
+                Stat("${report.everyone.roundToInt()}", "Everyone", R.drawable.i_groups),
+            ),
+        )
     }
-    Column(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(10.dp)) {
-        Verdict(best.agreement > report.average.agreement, if (best.agreement > report.average.agreement) "Beats average points" else "No better than average points")
-        Verdict(report.adopted, if (report.adopted) "Uses learned weights" else "Original weights kept")
-    }
-    if (report.adopted) report.weights.entries.sortedByDescending { it.value }.forEach { (factor, weight) ->
-        Row(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            Sym(factor.icon, null, 20.dp, quiet)
-            Text(factor.short, Modifier.weight(1f))
-            Text("${(factor.weight * 100).roundToInt()} → ${(weight * 100).roundToInt()}%", fontWeight = FontWeight.Medium)
+    Spacer(Modifier.height(16.dp))
+    Verdict(best.agreement > report.average.agreement, if (best.agreement > report.average.agreement) "Beats average points" else "No better than average points", 0, 2)
+    Verdict(report.adopted, if (report.adopted) "Uses learned weights" else "Original weights kept", 1, 2)
+    if (report.adopted) {
+        Heading("Weights", "How much each part counts towards the score: before the check, and now.")
+        report.weights.entries.sortedByDescending { it.value }.let { all ->
+            all.forEachIndexed { i, (factor, weight) ->
+                Slice(i, all.size, inset = 48.dp) {
+                    Sym(factor.icon, null, 20.dp, quiet)
+                    Text(factor.short, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    Text("${(factor.weight * 100).roundToInt()} →", color = quiet, style = MaterialTheme.typography.bodyLarge)
+                    Text("${(weight * 100).roundToInt()}%", Modifier.widthIn(min = 40.dp), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.End)
+                }
+            }
         }
     }
 }
@@ -100,17 +130,15 @@ internal fun change(percent: Double) = String.format(Locale.US, "%+.1f%%", perce
 internal fun ahead(value: Long, forecast: Forecast) = signedMoney((value * forecast.change / 100).toLong())
 
 @Composable
-internal fun ForecastRow(candidate: Candidate, forecast: Forecast, onClick: () -> Unit) = Panel(Modifier.fillMaxWidth().padding(12.dp, 4.dp), onClick) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (roomy()) Face(candidate, 46.dp)
-        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
-            Text(candidate.player.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1)
-            if (candidate.owned != null) Fact(R.drawable.i_groups, money(candidate.player.marketValue), "In your squad, worth ${money(candidate.player.marketValue)}")
-            else Fact(R.drawable.i_storefront, money(candidate.price), "On the market for ${money(candidate.price)}")
-        }
-        Column(horizontalAlignment = Alignment.End) {
-            Text(change(forecast.change), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = scale(if (forecast.change > 0) 100 else 0))
-            Text(ahead(candidate.player.marketValue, forecast), style = MaterialTheme.typography.bodyMedium, color = quiet)
-        }
+internal fun ForecastRow(candidate: Candidate, forecast: Forecast, i: Int, n: Int, onClick: () -> Unit) = Slice(i, n, onClick, if (roomy()) 68.dp else 16.dp) {
+    if (roomy()) Face(candidate, 40.dp)
+    Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+        Text(candidate.player.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (candidate.owned != null) Fact(R.drawable.i_groups, money(candidate.player.marketValue), "In your squad, worth ${money(candidate.player.marketValue)}")
+        else Fact(R.drawable.i_storefront, money(candidate.price), "On the market for ${money(candidate.price)}")
+    }
+    Column(horizontalAlignment = Alignment.End) {
+        Text(change(forecast.change), style = MaterialTheme.typography.titleMedium, color = gain(forecast.change > 0))
+        Text(ahead(candidate.player.marketValue, forecast), color = quiet)
     }
 }

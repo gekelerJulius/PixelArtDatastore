@@ -5,24 +5,31 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import app.kickscout.data.ValuePointDto
 import java.time.LocalDate
@@ -33,8 +40,12 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Room for the value labels, so that the line never runs through them. */
-private val GUTTER = 48.dp
+// Not simply in sp: Android enlarges big sp values less than the small ones the labels are set in.
+private fun Density.gutter() = 48.dp.toPx() * fontScale.coerceAtLeast(1f)
 private val DAY = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
+private val DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
+/** Of a timestamp as Kickbase writes it; whatever is not one is shown as it came. */
+internal fun dateLabel(stamp: String): String = runCatching { LocalDate.parse(stamp.take(10)).format(DATE) }.getOrDefault(stamp)
 internal fun dayLabel(epochDay: Int): String = LocalDate.ofEpochDay(epochDay.toLong()).format(DAY)
 
 /** Market value over time. Tap or drag picks a day; the caller prints it above, where no finger covers it. */
@@ -42,15 +53,15 @@ internal fun dayLabel(epochDay: Int): String = LocalDate.ofEpochDay(epochDay.toL
 fun ValueChart(points: List<ValuePointDto>, selected: Int?, onSelect: (Int) -> Unit) {
     val line = MaterialTheme.colorScheme.primary
     val grid = MaterialTheme.colorScheme.outlineVariant
-    val surface = MaterialTheme.colorScheme.surface
+    val surface = MaterialTheme.colorScheme.surfaceContainer
     val measurer = rememberTextMeasurer()
     val style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
     val low = points.minOf { it.value }
     val high = points.maxOf { it.value }
     fun Modifier.pick() = pointerInput(points) {
-        detectTapGestures { onSelect(index(it.x - GUTTER.toPx(), size.width - GUTTER.toPx(), points.size)) }
+        detectTapGestures { onSelect(index(it.x - gutter(), size.width - gutter(), points.size)) }
     }.pointerInput(points) {
-        detectHorizontalDragGestures { change, _ -> onSelect(index(change.position.x - GUTTER.toPx(), size.width - GUTTER.toPx(), points.size)) }
+        detectHorizontalDragGestures { change, _ -> onSelect(index(change.position.x - gutter(), size.width - gutter(), points.size)) }
     }
     Canvas(
         Modifier.fillMaxWidth().height(200.dp).pick().semantics {
@@ -61,7 +72,7 @@ fun ValueChart(points: List<ValuePointDto>, selected: Int?, onSelect: (Int) -> U
         val top = 16.dp.toPx()
         val bottom = size.height - 24.dp.toPx()
         val range = max(high - low, 1L).toFloat()
-        val left = GUTTER.toPx()
+        val left = gutter()
         fun x(i: Int) = left + (size.width - left) * i / max(points.size - 1, 1)
         fun y(value: Long) = bottom - (bottom - top) * (value - low) / range
         for (value in setOf(low, high)) {
@@ -69,6 +80,8 @@ fun ValueChart(points: List<ValuePointDto>, selected: Int?, onSelect: (Int) -> U
             label(measurer, money(value), 0f, y(value) - 8.dp.toPx(), style)
         }
         val path = Path().apply { points.forEachIndexed { i, p -> if (i == 0) moveTo(x(i), y(p.value)) else lineTo(x(i), y(p.value)) } }
+        val area = Path().apply { addPath(path); lineTo(x(points.lastIndex), bottom); lineTo(x(0), bottom); close() }
+        drawPath(area, Brush.verticalGradient(listOf(line.copy(alpha = 0.22f), line.copy(alpha = 0f)), top, bottom))
         drawPath(path, line, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         val at = selected?.coerceIn(points.indices) ?: points.lastIndex
         if (selected != null) drawLine(style.color, Offset(x(at), top), Offset(x(at), bottom), 1.dp.toPx())
@@ -98,7 +111,7 @@ fun PointsChart(days: List<Int>, points: List<Int>, average: Int, selected: Int?
         val bottom = size.height - 20.dp.toPx()
         fun y(value: Int) = bottom - (bottom - top) * (value - low) / (high - low).toFloat()
         val slot = size.width / days.size
-        val width = min(slot - 2.dp.toPx(), 20.dp.toPx())
+        val width = min(slot - 3.dp.toPx(), 20.dp.toPx())
         val corner = CornerRadius(min(4.dp.toPx(), width / 2))
         points.forEachIndexed { i, value ->
             if (value == 0) return@forEachIndexed
@@ -109,7 +122,7 @@ fun PointsChart(days: List<Int>, points: List<Int>, average: Int, selected: Int?
             )
         }
         drawLine(grid, Offset(0f, y(0)), Offset(size.width, y(0)), 1.dp.toPx())
-        drawLine(style.color, Offset(0f, y(average)), Offset(size.width, y(average)), 1.dp.toPx())
+        drawLine(style.color, Offset(0f, y(average)), Offset(size.width, y(average)), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
         label(measurer, "Matchday ${days.first()}", 0f, bottom + 4.dp.toPx(), style)
         if (days.size > 1) label(measurer, "${days.last()}", size.width, bottom + 4.dp.toPx(), style)
     }

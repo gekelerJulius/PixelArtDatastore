@@ -21,15 +21,19 @@ import app.kickscout.data.Snapshot
 import app.kickscout.data.SnapshotCache
 import app.kickscout.data.UncertainException
 import app.kickscout.score.Forecast
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
-import java.time.Clock
-import java.time.Duration
-import java.time.Instant
 
 data class UiState(
     val loggedIn: Boolean,
@@ -61,6 +65,12 @@ data class UiState(
     val live: Live? = null,
     val liveError: String? = null,
 )
+
+/** What went wrong, without the host names and sockets that the network's own messages are about. */
+private fun IOException.plainly() = when (this) {
+    is UnknownHostException, is SocketException, is InterruptedIOException, is SSLException -> "No connection to Kickbase"
+    else -> message ?: "No connection to Kickbase"
+}
 
 /** What the view model needs from the phone, so that tests can run it without one. */
 interface Settings {
@@ -338,7 +348,7 @@ class ScoutViewModel(
         } catch (e: AuthException) {
             state = UiState(loggedIn = false, error = e.message, alerts = settings.alerts)
         } catch (e: IOException) {
-            state = state.copy(liveError = e.message ?: "No connection to Kickbase.")
+            state = state.copy(liveError = e.plainly())
         }
     }.join()
 
@@ -358,7 +368,7 @@ class ScoutViewModel(
             } catch (e: AuthException) {
                 state = UiState(loggedIn = false, error = e.message, alerts = settings.alerts)
             } catch (e: IOException) {
-                state = state.copy(historyNote = "Could not read the past transfers: ${e.message}")
+                state = state.copy(historyNote = "Could not read the past transfers: ${e.plainly()}")
             }
         }
     }
@@ -384,7 +394,7 @@ class ScoutViewModel(
         } catch (e: UncertainException) {
             state = state.copy(message = e.message)
         } catch (e: IOException) {
-            state = state.copy(error = e.message ?: "No connection to Kickbase.")
+            state = state.copy(error = e.plainly())
         }
         return false
     }

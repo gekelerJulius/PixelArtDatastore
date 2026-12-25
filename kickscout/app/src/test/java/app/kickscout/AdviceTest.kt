@@ -15,6 +15,7 @@ import app.kickscout.data.tasks
 import app.kickscout.score.BestEleven
 import app.kickscout.ui.Thousands
 import app.kickscout.ui.money
+import java.time.Duration
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -22,7 +23,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.time.Duration
 
 /** What the app recommends and announces. */
 class AdviceTest {
@@ -94,7 +94,7 @@ class AdviceTest {
     @Test fun theCursorSurvivesThousandsSeparators() {
         for (text in listOf("", "1", "123", "1234", "1234567")) {
             val result = Thousands.filter(AnnotatedString(text))
-            assertEquals(if (text.isEmpty()) "" else "%,d".format(java.util.Locale.US, text.toLong()), result.text.text)
+            assertEquals(if (text.isEmpty()) "€" else "€%,d".format(java.util.Locale.US, text.toLong()), result.text.text)
             for (i in 0..text.length) assertEquals(i, result.offsetMapping.transformedToOriginal(result.offsetMapping.originalToTransformed(i)))
             for (i in 0..result.text.length) assertTrue(result.offsetMapping.transformedToOriginal(i) in 0..text.length)
         }

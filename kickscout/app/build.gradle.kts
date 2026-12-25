@@ -15,8 +15,8 @@ android {
         applicationId = "app.kickscout"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "5.0"
+        versionCode = 6
+        versionName = "6.0"
     }
     signingConfigs {
         // Committed on purpose: with a per-machine debug key, an APK built elsewhere cannot be
@@ -35,7 +35,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
-    testOptions.unitTests.isIncludeAndroidResources = true
+    testOptions.unitTests {
+        isIncludeAndroidResources = true
+        // The two classes that drive the screens take longest and share nothing.
+        all { it.maxParallelForks = 3; it.maxHeapSize = "1500m" }
+    }
 }
 
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }

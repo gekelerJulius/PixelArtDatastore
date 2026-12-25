@@ -5,15 +5,15 @@ import app.kickscout.data.KickbaseApi
 import app.kickscout.data.Session
 import app.kickscout.data.SessionStore
 import app.kickscout.data.TextStore
-import mockwebserver3.Dispatcher
-import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
-import mockwebserver3.RecordedRequest
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.random.Random
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 
 /** The captured payloads are from the evening before matchday 25 of 2025/26. */
 val CAPTURED_AT: Clock = Clock.fixed(Instant.parse("2026-03-05T12:00:00Z"), ZoneOffset.UTC)
@@ -44,6 +44,8 @@ class FakeKickbase : Dispatcher() {
     @Volatile var validToken = "t1"
     @Volatile var refreshable = true
     @Volatile var broken: Regex? = null
+    /** Milliseconds the market takes, to look at the app while it waits. */
+    @Volatile var delay = 0L
     /** As Kickbase treats accounts without membership: no 7-day trend and no line-up forecast. */
     @Volatile var member = true
 
@@ -111,6 +113,7 @@ class FakeKickbase : Dispatcher() {
     override fun dispatch(request: RecordedRequest): MockResponse {
         val path = request.url.encodedPath
         requests += path
+        if (delay > 0 && "/market" in path) Thread.sleep(delay)
         if (broken?.containsMatchIn(path) == true) return MockResponse(code = 400)
         val body = request.body?.utf8().orEmpty()
         if (path == "/v4/user/login") {
@@ -170,7 +173,7 @@ class FakeKickbase : Dispatcher() {
             path.endsWith("/marketvalue/365") -> ok("""{"it":[${(TODAY - 364..TODAY).joinToString { """{"dt":$it,"mv":${valueOn(player!!, it)}}""" }}]}""")
             member && "/marketvalue/" in path -> ok("""{"it":[${(TODAY - 91..TODAY).joinToString { """{"dt":$it,"mv":${valueOn(player!!, it)}}""" }}]}""")
             "/marketvalue/" in path -> ok("""{"it":[${(0..10).joinToString { """{"dt":${20400 + it},"mv":${player!!.value - (10 - it) * 1000}}""" }}]}""")
-            player != null -> ok("""{"i":"$id","fn":"Max","ln":"${player.name}","shn":7,"tn":"${player.team}","tp":${player.avg * 20},"ap":${player.avg},"g":6,"a":3,"cs":4,"y":2,"sec":${1500 * 60},"smc":17,"ismc":22,"st":${player.status},"tfhmvt":${player.week / 6}${if (player.status == 1) ""","stxt":"Muscle problems - misses the next match"""" else ""}}""")
+            player != null -> ok("""{"i":"$id","fn":"Max","ln":"${player.name}","shn":7,"tn":"Gladbach","tp":${player.avg * 20},"ap":${player.avg},"g":6,"a":3,"cs":4,"y":2,"sec":${1500 * 60},"smc":17,"ismc":22,"st":${player.status},"tfhmvt":${player.week / 6}${if (player.status == 1) ""","stxt":"Muscle problems - misses the next match"""" else ""}}""")
             else -> MockResponse(code = 404)
         }
     }
