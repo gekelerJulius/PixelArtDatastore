@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.kickscout.R
 import app.kickscout.data.Candidate
 import app.kickscout.data.Listing
@@ -105,7 +108,11 @@ private fun Bidding(candidate: Candidate, listing: Listing, state: UiState, ask:
             val chance = if (amount in lowest..highest) remember(model, amount) { model.chance(amount, player.marketValue, trend) } else null
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.Center, Alignment.CenterVertically) {
                 Box(Modifier.size(10.dp).background(scale(((chance ?: 0.0) * 100).roundToInt()), CircleShape))
-                Text("  ${chance?.let(::percentage) ?: "–"} chance to win", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium)
+                val style = MaterialTheme.typography.titleMedium
+                BasicText(
+                    "${chance?.let(::percentage) ?: "–"} chance to win", Modifier.weight(1f, fill = false).padding(start = 8.dp),
+                    style.copy(MaterialTheme.colorScheme.onSurface), maxLines = 1, autoSize = TextAutoSize.StepBased(9.sp, style.fontSize, 0.5.sp),
+                )
                 Info("Win chance", evidence(model))
             }
             // From a sure loss to nearly sure; whoever wants to go beyond that types it.
